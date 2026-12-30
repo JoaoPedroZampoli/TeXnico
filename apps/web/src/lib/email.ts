@@ -33,6 +33,7 @@ interface Mail {
   html: string;
 }
 
+/** Throws if the message could not be sent. */
 export async function sendEmail(mail: Mail): Promise<void> {
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) {
@@ -50,9 +51,11 @@ export async function sendEmail(mail: Mail): Promise<void> {
     body: JSON.stringify({ from, to: [mail.to], subject: mail.subject, text: mail.text, html: mail.html }),
   });
   if (!res.ok) {
-    console.error(`[email] falha ao enviar para ${mail.to}: ${res.status} ${await res.text().catch(() => "")}`);
+    const reason = `falha ao enviar para ${mail.to}: ${res.status} ${await res.text().catch(() => "")}`;
+    if (!isLocal) throw new Error(reason);
     // Without a verified domain, Resend only delivers to the account's own address: keep local testing possible.
-    if (isLocal) console.log(`\n[email] conteúdo do e-mail que não foi entregue\nAssunto: ${mail.subject}\n\n${mail.text}\n`);
+    console.error(`[email] ${reason}`);
+    console.log(`\n[email] conteúdo do e-mail que não foi entregue\nAssunto: ${mail.subject}\n\n${mail.text}\n`);
   }
 }
 

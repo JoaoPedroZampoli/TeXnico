@@ -69,7 +69,7 @@ const server = new Server<Ctx>({
       async store({ documentName, state, document }) {
         await storeProjectState(documentName, state);
         saveVersion(documentName, document, { kind: "auto" }).catch(reportVersionError);
-        collectGarbage(documentName, document).catch((e) => console.error("[gc]", e));
+        collectGarbage(documentName, () => document).catch((e) => console.error("[gc]", e));
       },
     }),
   ],

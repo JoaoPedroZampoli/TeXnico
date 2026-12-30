@@ -1,4 +1,5 @@
 import "server-only";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { betterAuth } from "better-auth";
 import { APIError } from "better-auth/api";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
@@ -13,6 +14,26 @@ export const socialProviders = {
   github: !!(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET),
   google: !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
 };
+
+/** Whether some e-mail could not be sent during a request. */
+const delivery = new AsyncLocalStorage<{ failed: boolean }>();
+
+/** Better Auth hides errors thrown while sending, so they are noted here for handleAuth(). */
+async function deliver(mail: Parameters<typeof sendEmail>[0]) {
+  try {
+    await sendEmail(mail);
+  } catch (e) {
+    console.error("[email]", e);
+    const request = delivery.getStore();
+    if (request) request.failed = true;
+  }
+}
+
+/**
+ * Anybody can create an account with somebody else's address and any text as the name, so the name only goes in
+ * messages to who has confirmed the address.
+ */
+const greeting = (user: { name: string; emailVerified: boolean }) => (user.emailVerified ? `Olá, ${user.name}!` : "Olá!");
 
 export const auth = betterAuth({
   appName: APP_NAME,
@@ -37,11 +58,11 @@ export const auth = betterAuth({
       const body = await request?.json().catch(() => null);
       const url = new URL("/login", process.env.BETTER_AUTH_URL ?? request?.url);
       url.searchParams.set("next", safeNext(body?.callbackURL));
-      await sendEmail({
+      await deliver({
         to: user.email,
         subject: `Você já tem uma conta no ${APP_NAME}`,
         ...actionEmail({
-          greeting: `Olá, ${user.name}!`,
+          greeting: greeting(user),
           lines: [
             "Alguém tentou criar uma conta com este e-mail, mas ela já existe. A senha continua sendo a do primeiro cadastro.",
             "Se foi você, é só entrar. Não lembra a senha? Use “Esqueceu a senha?” na mesma página.",
@@ -57,11 +78,11 @@ export const auth = betterAuth({
       await getDb().update(user).set({ emailVerified: true }).where(eq(user.id, id));
     },
     sendResetPassword: async ({ user, url }) => {
-      await sendEmail({
+      await deliver({
         to: user.email,
         subject: `Redefinir sua senha do ${APP_NAME}`,
         ...actionEmail({
-          greeting: `Olá, ${user.name}!`,
+          greeting: greeting(user),
           lines: ["Recebemos um pedido para redefinir a senha da sua conta.", "O link vale por 1 hora e só pode ser usado uma vez."],
           action: "Escolher nova senha",
           url,
@@ -76,11 +97,11 @@ export const auth = betterAuth({
     autoSignInAfterVerification: true,
     expiresIn: 24 * 60 * 60,
     sendVerificationEmail: async ({ user, url }) => {
-      await sendEmail({
+      await deliver({
         to: user.email,
         subject: `Confirme seu e-mail no ${APP_NAME}`,
         ...actionEmail({
-          greeting: `Olá, ${user.name}!`,
+          greeting: greeting(user),
           lines: ["Falta só confirmar que este e-mail é seu.", "O link vale por 24 horas."],
           action: "Confirmar e-mail",
           url,
@@ -115,3 +136,16 @@ export const auth = betterAuth({
   session: { expiresIn: 60 * 60 * 24 * 30, cookieCache: { enabled: true, maxAge: 5 * 60 } },
   plugins: [nextCookies()],
 });
+
+/** auth.handler, but it does not say that a link was sent when it was not. */
+export async function handleAuth(request: Request): Promise<Response> {
+  const path = new URL(request.url).pathname;
+  const { headers } = request;
+  const sent = { failed: false };
+  const response = await delivery.run(sent, () => auth.handler(request));
+  if (!sent.failed) return response;
+  // These only send something if the address has an account: a visitor must not find that out.
+  const revealing = path.endsWith("/request-password-reset") || (path.endsWith("/send-verification-email") && !(await auth.api.getSession({ headers })));
+  if (revealing) return response;
+  return Response.json({ code: "EMAIL_NOT_SENT", message: "Não conseguimos enviar o e-mail agora. Tente de novo em alguns minutos." }, { status: 503 });
+}

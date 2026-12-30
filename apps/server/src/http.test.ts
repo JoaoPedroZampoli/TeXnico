@@ -10,7 +10,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { Database } from "@hocuspocus/extension-database";
 import { Hocuspocus } from "@hocuspocus/server";
 import { asset, eq, project, projectMember, projectVersion, schema, session, user, type DB } from "@texcollab/db";
-import { createAnchor, createProjectDoc, findChild, getContents, getFiles, resolveAnchor } from "@texcollab/shared";
+import { createAnchor, createFolder, createProjectDoc, deleteEntry, findChild, getContents, getFiles, resolveAnchor } from "@texcollab/shared";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { SignJWT } from "jose";
@@ -30,6 +30,7 @@ const { loadProjectState, storeProjectState } = await import("./vault");
 const { sweepWorkspaces } = await import("./compile");
 const { unloadHooks } = await import("./unload");
 const { saveVersion } = await import("./versions");
+const { collectGarbage, currentTree, storeAsset } = await import("./storage");
 
 const hocuspocus = new Hocuspocus({
   quiet: true,
@@ -138,6 +139,53 @@ test("vários envios ao mesmo tempo não passam do limite de espaço", async () 
   const all = await Promise.all(Array.from({ length: 8 }, (_, i) => upload("bia", "p2", `junto${i}.png`, Buffer.alloc(100_000))));
   pg.query = query;
   assert.deepEqual(all.map((r) => r.status).sort(), [200, 200, 200, 413, 413, 413, 413, 413]);
+});
+
+test("quem apaga arquivos pode enviar outros logo em seguida, e envio recusado não ocupa espaço", async () => {
+  const used = async () => (await db.select({ id: asset.id }).from(asset).where(eq(asset.projectId, "p4"))).length;
+  await db.insert(user).values({ id: "davi", name: "davi", email: "davi@x.test" });
+  await db.insert(session).values({ id: "s-davi", token: "davi", userId: "davi", expiresAt: new Date(Date.now() + 3600_000) });
+  for (const id of ["p4", "p5"]) {
+    await db.insert(project).values({ id, name: id, ownerId: "davi", ydoc: createProjectDoc("blank", id) });
+    await db.insert(projectMember).values({ projectId: id, userId: "davi", role: "owner" });
+  }
+  // The name of a folder: refused, and nothing stays behind.
+  let conn = await hocuspocus.openDirectConnection("p4", {});
+  await conn.transact((doc) => createFolder(doc, null, "dados.zip"));
+  await conn.disconnect();
+  assert.equal((await upload("davi", "p4", "dados.zip", Buffer.alloc(300_000))).status, 409);
+  assert.equal(await used(), 0);
+
+  assert.equal((await upload("davi", "p4", "fica.png", Buffer.alloc(300_000))).status, 200);
+  assert.equal((await upload("davi", "p4", "engano.png", Buffer.alloc(600_000))).status, 200);
+  conn = await hocuspocus.openDirectConnection("p4", {});
+  await conn.transact((doc) => deleteEntry(doc, findChild(doc, null, "engano.png")!.id));
+  await conn.disconnect();
+  const [before] = await db.select().from(project).where(eq(project.id, "p4"));
+  // In another project of the same owner, with p4 closed.
+  assert.equal(hocuspocus.documents.has("p4"), false);
+  assert.equal((await upload("davi", "p5", "novo.png", Buffer.alloc(600_000))).status, 200);
+  assert.equal(await used(), 1);
+  // Nobody edited p4, so the list of projects must not say so.
+  const [after] = await db.select().from(project).where(eq(project.id, "p4"));
+  assert.deepEqual(after.updatedAt, before.updatedAt);
+  assert.ok((await JSZip.loadAsync(await (await call("davi", "/projects/p4/download.zip")).arrayBuffer())).file("fica.png"));
+  // Everything is in use now.
+  assert.equal((await upload("davi", "p5", "outro.png", Buffer.alloc(600_000))).status, 413);
+});
+
+test("limpar o espaço não apaga um arquivo que acabou de chegar", async () => {
+  // A cleanup runs between the file being stored and getting to the tree.
+  const conn = await hocuspocus.openDirectConnection("p5", {});
+  const put = (assetId: string) => conn.transact((doc) => getFiles(doc).set("t-" + assetId, { id: "t-" + assetId, name: assetId, parentId: null, kind: "binary", assetId, createdAt: 0 }));
+  let first = "";
+  await storeAsset(hocuspocus, "p5", "image/png", Buffer.alloc(10), async (id) => {
+    first = id;
+    await collectGarbage("p5", () => currentTree(hocuspocus, "p5"), { force: true });
+    await put(id);
+  });
+  assert.equal((await db.select({ id: asset.id }).from(asset).where(eq(asset.id, first))).length, 1);
+  await conn.disconnect();
 });
 
 test("o dono libera espaço excluindo versões antigas, sem perder o que ainda está em uso", async () => {

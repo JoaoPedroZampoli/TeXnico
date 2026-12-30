@@ -26,7 +26,7 @@ import type { Role } from "./db";
 import { vault } from "./vault";
 import { deleteVersions, listVersions, loadVersion, restoreVersion, saveVersion, setVersionLabel } from "./versions";
 import { rateLimiter } from "./limits";
-import { collectGarbage, storeAsset } from "./storage";
+import { collectGarbage, currentTree, storeAsset } from "./storage";
 import { compileProject, getBuild, removeWorkspaceIfDeleted, snapshotProject, synctexForward, synctexInverse } from "./compile";
 import { env } from "./env";
 
@@ -208,17 +208,10 @@ export function createApp(hocuspocus: Hocuspocus) {
   // Delete a version, or (body.older) also the ones before it, and the files that only they were keeping.
   app.post("/projects/:id/versions/:versionId/delete", auth, perMinute(60), write, json, async (req, res) => {
     const projectId = String(req.params.id);
-    const { user, role } = req as Authed;
-    if (role !== "owner") throw new HttpError(403, "Só o dono do projeto pode excluir versões");
+    if ((req as Authed).role !== "owner") throw new HttpError(403, "Só o dono do projeto pode excluir versões");
     const deleted = await deleteVersions(projectId, String(req.params.versionId), req.body?.older === true);
     if (!deleted) throw new HttpError(404, "Versão não encontrada");
-    const conn = await hocuspocus.openDirectConnection(projectId, { userId: user.userId, system: true });
-    let freed: number;
-    try {
-      freed = await collectGarbage(projectId, conn.document!, { force: true });
-    } finally {
-      await conn.disconnect();
-    }
+    const freed = await collectGarbage(projectId, () => currentTree(hocuspocus, projectId), { force: true });
     res.json({ deleted, freed });
   });
 
@@ -261,12 +254,10 @@ export function createApp(hocuspocus: Hocuspocus) {
       const body: Buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       const isText = isTextFileName(name) && !body.subarray(0, 8000).includes(0);
 
-      const assetId = isText ? undefined : await storeAsset(projectId, mimeFor(name), body);
-
       const conn = await hocuspocus.openDirectConnection(projectId, { userId: (req as Authed).user.userId, system: true });
       let fileId = "";
-      try {
-        await conn.transact((doc) => {
+      const place = (assetId?: string) =>
+        conn.transact((doc) => {
           if (parentId && getFiles(doc).get(parentId)?.kind !== "folder") throw new HttpError(400, "Pasta inválida");
           const existing = findChild(doc, parentId, name);
           if (existing?.kind === "folder") throw new HttpError(409, "Já existe uma pasta com esse nome");
@@ -307,6 +298,9 @@ export function createApp(hocuspocus: Hocuspocus) {
             fileId = entry.id;
           }
         });
+      try {
+        if (isText) await place();
+        else await storeAsset(hocuspocus, projectId, mimeFor(name), body, place);
       } finally {
         await conn.disconnect();
       }

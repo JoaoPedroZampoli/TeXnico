@@ -104,7 +104,7 @@ type FileMap = Map<string, FileEntry> | Y.Map<FileEntry>;
  * Parent of an entry. Two people moving folders at the same time can put each one inside the other; everybody then
  * sees the one with the smallest id at the root, so nothing disappears from the project.
  */
-function parentOf(files: FileMap, id: string): string | null {
+export function parentOf(files: FileMap, id: string): string | null {
   const parentId = files.get(id)?.parentId ?? null;
   const seen = new Set<string>();
   let smallest = true;
@@ -149,8 +149,9 @@ export function listFiles(doc: Y.Doc): ResolvedFile[] {
 
 export function findChild(doc: Y.Doc, parentId: string | null, name: string): FileEntry | undefined {
   let found: FileEntry | undefined;
-  getFiles(doc).forEach((f) => {
-    if (f.parentId === parentId && f.name.toLowerCase() === name.toLowerCase()) found = f;
+  const files = getFiles(doc);
+  files.forEach((f, id) => {
+    if (f.name.toLowerCase() === name.toLowerCase() && parentOf(files, id) === parentId) found = f;
   });
   return found;
 }
@@ -185,10 +186,25 @@ export function createFolder(doc: Y.Doc, parentId: string | null, name: string):
   return entry;
 }
 
+/**
+ * Call before deleting or moving `ids`. When folders are inside each other, the one shown at the root still has one of
+ * them stored as its parent: it would disappear, or move along. Stores the parent that people see.
+ */
+function settleParents(files: Y.Map<FileEntry>, ids: string[]) {
+  const settled: FileEntry[] = [];
+  files.forEach((f, id) => {
+    if (f.parentId === null || !ids.includes(f.parentId)) return;
+    const parentId = parentOf(files, id);
+    if (parentId !== f.parentId) settled.push({ ...f, parentId });
+  });
+  for (const f of settled) files.set(f.id, f);
+}
+
 export function deleteEntry(doc: Y.Doc, id: string) {
   const ids = descendantIds(doc, id);
   doc.transact(() => {
     const files = getFiles(doc);
+    settleParents(files, ids);
     const contents = getContents(doc);
     const settings = getSettingsMap(doc);
     for (const i of ids) {
@@ -201,9 +217,11 @@ export function deleteEntry(doc: Y.Doc, id: string) {
 
 export function updateEntry(doc: Y.Doc, id: string, patch: Partial<Pick<FileEntry, "name" | "parentId">>) {
   const files = getFiles(doc);
-  const cur = files.get(id);
-  if (!cur) return;
-  files.set(id, { ...cur, ...patch });
+  doc.transact(() => {
+    if (patch.parentId !== undefined) settleParents(files, [id]);
+    const cur = files.get(id);
+    if (cur) files.set(id, { ...cur, ...patch });
+  });
 }
 
 /** The configured main file, or a sensible fallback (main.tex, then any .tex with \documentclass). */

@@ -9,6 +9,7 @@ import {
   getContents,
   getFiles,
   getSettingsMap,
+  parentOf,
   readSettings,
   type FileEntry,
   type ProjectSettings,
@@ -128,8 +129,9 @@ function putText(doc: Y.Doc, id: string, content: string) {
 /** `name`, or if another entry of that folder uses it, "name (restaurado).ext", "name (restaurado 2).ext"… */
 function freeName(doc: Y.Doc, parentId: string | null, id: string, name: string, isFolder: boolean): string {
   const taken = new Set<string>();
-  getFiles(doc).forEach((f, key) => {
-    if (key !== id && f.parentId === parentId) taken.add(f.name.toLowerCase());
+  const files = getFiles(doc);
+  files.forEach((f, key) => {
+    if (key !== id && parentOf(files, key) === parentId) taken.add(f.name.toLowerCase());
   });
   const dot = isFolder ? -1 : name.lastIndexOf(".");
   // A very long "extension" is just part of the name.

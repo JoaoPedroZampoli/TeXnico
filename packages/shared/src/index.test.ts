@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as Y from "yjs";
-import { deleteEntry, descendantIds, getFiles, listFiles, setTextMinimal, validateFileName, type FileEntry } from "./index";
+import { createFolder, deleteEntry, descendantIds, findChild, getFiles, listFiles, setTextMinimal, updateEntry, validateFileName, type FileEntry } from "./index";
 
 test("recusa nomes que virariam comandos ou opções na compilação", () => {
   for (const name of ["`id`.tex", "$(id).tex", "$HOME.tex", "-shell-escape.tex", " -x.tex", "../a.tex", "..", "latexmkrc", 'a"b.tex']) {
@@ -30,8 +30,17 @@ test("duas pessoas movendo uma pasta para dentro da outra: nada some nem trava",
   assert.equal(listFiles(a).find((f) => f.id === "A")!.parentId, null);
   assert.deepEqual(descendantIds(a, "A"), ["A", "B", "C"]);
   assert.deepEqual(descendantIds(a, "B"), ["B", "C"]);
+
+  // The folder shown at the root is found there, so nobody creates another with the same name.
+  assert.equal(findChild(a, null, "a")?.id, "A");
+  assert.equal(findChild(a, "B", "A"), undefined);
+
+  // Moving or deleting the inner one does not take the outer one along.
+  updateEntry(b, "B", { parentId: null });
+  assert.deepEqual(paths(b), ["A", "B", "B/C"]);
+  createFolder(a, "A", "D");
   deleteEntry(a, "B");
-  assert.ok(!getFiles(a).has("C") && getFiles(a).has("A"));
+  assert.deepEqual(paths(a), ["A", "A/D"]);
 });
 
 test("trocar só o que mudou nunca parte um emoji ao meio", () => {
