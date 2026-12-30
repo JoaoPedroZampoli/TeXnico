@@ -186,7 +186,39 @@ test("o dono libera espaço excluindo versões antigas, sem perder o que ainda e
   await upload("bia", "p2", "nota.tex", Buffer.from("mudou"));
   assert.ok(await saveVersion("p2", conn.document!, { kind: "auto", final: true }));
   assert.equal(await count(), 1);
+
+  // Neither do several, deleted one by one from the newest.
+  await upload("bia", "p2", "nota.tex", Buffer.from("mudou de novo"));
+  const latest = await save("");
+  const [before] = (await db.select().from(projectVersion).where(eq(projectVersion.projectId, "p2"))).filter((v) => v.id !== latest);
+  await remove("bia", latest);
+  await remove("bia", before.id);
+  assert.equal(await saveVersion("p2", conn.document!, { kind: "auto", final: true }), null);
+  assert.equal(await count(), 0);
   await conn.disconnect();
+});
+
+test("excluir uma versão enquanto ela é restaurada não quebra as imagens dela", async () => {
+  await upload("bia", "p2", "foto.png", Buffer.from([0, 7]));
+  const { id } = await (await call("bia", "/projects/p2/versions", { method: "POST" })).json();
+  await upload("bia", "p2", "foto.png", Buffer.from([0, 8]));
+  await db.update(asset).set({ createdAt: new Date(Date.now() - 2 * 3600_000) });
+  // The deletion arrives right after the restore read the version.
+  const query = pg.query;
+  let removal: Promise<Response> | undefined;
+  pg.query = async function (this: PGlite, ...args: Parameters<typeof query>) {
+    const result = await query.apply(this, args);
+    if (args[0].startsWith('select "data" from "project_version"') && !removal) {
+      removal = call("bia", `/projects/p2/versions/${id}/delete`, { method: "POST" });
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    return result;
+  } as typeof query;
+  assert.equal((await call("bia", `/projects/p2/versions/${id}/restore`, { method: "POST" })).status, 200);
+  pg.query = query;
+  assert.equal((await removal!).status, 200);
+  const zip = await JSZip.loadAsync(await (await call("bia", "/projects/p2/download.zip")).arrayBuffer());
+  assert.deepEqual(await zip.file("foto.png")!.async("nodebuffer"), Buffer.from([0, 7]));
 });
 
 test("reenviar um .tex mantém os comentários presos ao trecho", async () => {

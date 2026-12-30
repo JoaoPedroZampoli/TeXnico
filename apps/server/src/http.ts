@@ -24,7 +24,7 @@ import { refreshAccess } from "./access";
 import { HttpError, requireRole, verifyInternalToken, verifyToken, type TokenUser } from "./auth";
 import type { Role } from "./db";
 import { vault } from "./vault";
-import { deleteVersions, listVersions, loadVersion, saveVersion, setVersionLabel } from "./versions";
+import { deleteVersions, listVersions, loadVersion, restoreVersion, saveVersion, setVersionLabel } from "./versions";
 import { rateLimiter } from "./limits";
 import { collectGarbage, storeAsset } from "./storage";
 import { compileProject, getBuild, removeWorkspaceIfDeleted, snapshotProject, synctexForward, synctexInverse } from "./compile";
@@ -227,16 +227,16 @@ export function createApp(hocuspocus: Hocuspocus) {
     const projectId = String(req.params.id);
     const { userId } = (req as Authed).user;
     const fileId = typeof req.body?.fileId === "string" ? req.body.fileId : null;
-    const snap = await loadVersion(projectId, String(req.params.versionId));
-    if (!snap) throw new HttpError(404, "Versão não encontrada");
     const conn = await hocuspocus.openDirectConnection(projectId, { userId, system: true });
     try {
-      await saveVersion(projectId, conn.document!, { kind: "backup", label: "Antes de restaurar", authorId: userId });
       let ok = true;
-      await conn.transact((doc) => {
-        if (fileId) ok = restoreFile(doc, snap, fileId);
-        else restoreProject(doc, snap);
-      });
+      const found = await restoreVersion(projectId, String(req.params.versionId), conn.document!, userId, (snap) =>
+        conn.transact((doc) => {
+          if (fileId) ok = restoreFile(doc, snap, fileId);
+          else restoreProject(doc, snap);
+        }),
+      );
+      if (!found) throw new HttpError(404, "Versão não encontrada");
       if (!ok) throw new HttpError(404, "Esse arquivo não existe nessa versão");
     } finally {
       await conn.disconnect();

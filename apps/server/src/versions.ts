@@ -18,8 +18,8 @@ interface Tracker {
   /** When the last version was saved (ms). */
   lastAt: number;
   lastHash: string | null;
-  /** Content whose version was deleted by the owner: it must not come back by itself. */
-  dismissedHash: string | null;
+  /** Contents whose latest version was deleted by the owner: they must not come back by themselves. */
+  dismissed: Set<string>;
   /** Users who changed the project since the last version. */
   authors: Set<string>;
 }
@@ -35,7 +35,7 @@ function tracker(projectId: string): Promise<Tracker> {
       .where(eq(projectVersion.projectId, projectId))
       .orderBy(desc(projectVersion.createdAt))
       .limit(1)
-      .then((rows) => ({ lastAt: rows[0]?.createdAt.getTime() ?? 0, lastHash: rows[0]?.hash ?? null, dismissedHash: null, authors: new Set<string>() }));
+      .then((rows) => ({ lastAt: rows[0]?.createdAt.getTime() ?? 0, lastHash: rows[0]?.hash ?? null, dismissed: new Set<string>(), authors: new Set<string>() }));
     t.catch(() => trackers.delete(projectId));
     trackers.set(projectId, t);
   }
@@ -84,54 +84,80 @@ export function serialized<T>(projectId: string, fn: () => Promise<T>): Promise<
  *  - manual/backup: always, unless nothing changed since the last version and no label is given.
  * Returns the id of the new version, or of the last one when nothing changed.
  */
-export function saveVersion(
-  projectId: string,
-  doc: Y.Doc,
-  opts: { kind: VersionKind; label?: string | null; final?: boolean; authorId?: string },
-): Promise<string | null> {
-  return serialized(projectId, async () => {
-    const t = await tracker(projectId);
-    const now = Date.now();
-    if (opts.kind === "auto" && !opts.final && now - t.lastAt < env.versionIntervalMs) return null;
+export function saveVersion(projectId: string, doc: Y.Doc, opts: SaveOptions): Promise<string | null> {
+  return serialized(projectId, () => saveNow(projectId, doc, opts));
+}
 
-    const snap = takeSnapshot(doc);
-    const key = snapshotKey(snap);
-    const hash = vault.contentHash(createHash("sha1").update(key).digest("hex"));
-    if (opts.kind === "auto" && hash === t.dismissedHash) return null;
-    // Nothing changed: reuse the last version, unless someone is explicitly naming this point in time.
-    if (hash === t.lastHash && (opts.kind !== "manual" || !opts.label)) {
-      if (opts.kind !== "auto") {
-        const [last] = await getDb()
-          .select({ id: projectVersion.id })
-          .from(projectVersion)
-          .where(eq(projectVersion.projectId, projectId))
-          .orderBy(desc(projectVersion.createdAt))
-          .limit(1);
-        return last?.id ?? null;
-      }
-      return null;
+interface SaveOptions {
+  kind: VersionKind;
+  label?: string | null;
+  final?: boolean;
+  authorId?: string;
+}
+
+/** saveVersion() for who already holds the project's lock. */
+async function saveNow(projectId: string, doc: Y.Doc, opts: SaveOptions): Promise<string | null> {
+  const t = await tracker(projectId);
+  const now = Date.now();
+  if (opts.kind === "auto" && !opts.final && now - t.lastAt < env.versionIntervalMs) return null;
+
+  const snap = takeSnapshot(doc);
+  const key = snapshotKey(snap);
+  const hash = vault.contentHash(createHash("sha1").update(key).digest("hex"));
+  if (opts.kind === "auto" && t.dismissed.has(hash)) return null;
+  // Nothing changed: reuse the last version, unless someone is explicitly naming this point in time.
+  if (hash === t.lastHash && (opts.kind !== "manual" || !opts.label)) {
+    if (opts.kind !== "auto") {
+      const [last] = await getDb()
+        .select({ id: projectVersion.id })
+        .from(projectVersion)
+        .where(eq(projectVersion.projectId, projectId))
+        .orderBy(desc(projectVersion.createdAt))
+        .limit(1);
+      return last?.id ?? null;
     }
+    return null;
+  }
 
-    if (opts.authorId) t.authors.add(opts.authorId);
-    const data = gzipSync(Buffer.from(JSON.stringify(snap)));
-    const id = randomUUID().replace(/-/g, "");
-    await getDb().insert(projectVersion).values({
-      id,
-      projectId,
-      kind: opts.kind,
-      label: opts.label?.trim().slice(0, 120) || null,
-      authorIds: [...t.authors],
-      assetIds: snapshotAssetIds(snap),
-      contentHash: hash,
-      data: vault.seal("version", id, data),
-      size: data.length,
-    });
-    t.lastAt = now;
-    t.lastHash = hash;
-    t.dismissedHash = null;
-    t.authors.clear();
-    await prune(projectId);
-    return id;
+  if (opts.authorId) t.authors.add(opts.authorId);
+  const data = gzipSync(Buffer.from(JSON.stringify(snap)));
+  const id = randomUUID().replace(/-/g, "");
+  await getDb().insert(projectVersion).values({
+    id,
+    projectId,
+    kind: opts.kind,
+    label: opts.label?.trim().slice(0, 120) || null,
+    authorIds: [...t.authors],
+    assetIds: snapshotAssetIds(snap),
+    contentHash: hash,
+    data: vault.seal("version", id, data),
+    size: data.length,
+  });
+  t.lastAt = now;
+  t.lastHash = hash;
+  t.dismissed.clear();
+  t.authors.clear();
+  await prune(projectId);
+  return id;
+}
+
+/**
+ * Saves the current state and then calls `apply` with the chosen version. All in one go: if the version were deleted
+ * halfway, so would the files that only it was keeping. Returns false if the version does not exist.
+ */
+export function restoreVersion(
+  projectId: string,
+  versionId: string,
+  doc: Y.Doc,
+  authorId: string,
+  apply: (snap: VersionSnapshot) => Promise<void>,
+): Promise<boolean> {
+  return serialized(projectId, async () => {
+    const snap = await loadVersion(projectId, versionId);
+    if (!snap) return false;
+    await saveNow(projectId, doc, { kind: "backup", label: "Antes de restaurar", authorId });
+    await apply(snap);
+    return true;
   });
 }
 
@@ -215,7 +241,7 @@ export function deleteVersions(projectId: string, versionId: string, older: bool
       .orderBy(desc(projectVersion.createdAt))
       .limit(1);
     if (last?.hash !== t.lastHash) {
-      t.dismissedHash = t.lastHash;
+      if (t.lastHash) t.dismissed.add(t.lastHash);
       t.lastHash = last?.hash ?? null;
     }
     return gone.length;

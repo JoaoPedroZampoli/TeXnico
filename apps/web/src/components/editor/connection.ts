@@ -44,6 +44,11 @@ export function connectProject({ url, projectId, doc, getToken, forgetToken, onS
   /** The last getToken() found nobody signed in. */
   let noLogin = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  /** The reconnect() in progress. */
+  let attempt: Promise<boolean> | null = null;
+  let endAttempt = (_connected: boolean) => {};
+  /** connect() does nothing while the previous socket is still closing. */
+  let connectOnceClosed = false;
 
   const giveUp = (status: "denied" | "signed-out") => {
     clearTimeout(retry);
@@ -51,6 +56,7 @@ export function connectProject({ url, projectId, doc, getToken, forgetToken, onS
     else signedOut = true;
     onStatus(status);
     provider.disconnect();
+    endAttempt(false);
   };
   /** While signed out, only a successful connection changes the screen. */
   const report = (status: ConnectionStatus) => {
@@ -87,6 +93,10 @@ export function connectProject({ url, projectId, doc, getToken, forgetToken, onS
         clearTimeout(retry);
         retry = undefined;
       }
+      if (status === "disconnected" && connectOnceClosed) {
+        connectOnceClosed = false;
+        setTimeout(() => !stopped && provider.connect());
+      }
       // The socket being open is not enough: nothing is saved until the server accepts the token.
       report(status === "connected" && !provider.isAuthenticated ? "connecting" : (status as ConnectionStatus));
     },
@@ -96,6 +106,7 @@ export function connectProject({ url, projectId, doc, getToken, forgetToken, onS
       wait = retryMs;
       renewed = signedOut = false;
       onStatus("connected");
+      endAttempt(true);
     },
     onAuthenticationFailed: ({ reason }) => {
       if (stopped) return;
@@ -128,6 +139,7 @@ export function connectProject({ url, projectId, doc, getToken, forgetToken, onS
     onDestroy: () => {
       stopped = true;
       clearTimeout(retry);
+      endAttempt(false);
     },
   });
   doc.on("update", (_update: Uint8Array, origin: unknown) => {
@@ -137,12 +149,25 @@ export function connectProject({ url, projectId, doc, getToken, forgetToken, onS
   return {
     provider,
     hasUnsent: () => unsent,
-    /** After "signed-out": tries again, e.g. because the person may have signed in from another tab. */
-    reconnect: () => {
-      if (!signedOut || stopped) return;
-      renewed = noLogin = false;
-      forgetToken();
-      provider.connect();
+    /**
+     * After "signed-out": tries again, e.g. because the person may have signed in from another tab. Tells whether it
+     * connected; without an answer in `timeoutMs`, says no but keeps trying.
+     */
+    reconnect: (timeoutMs = 10_000): Promise<boolean> => {
+      if (!signedOut || stopped) return Promise.resolve(!stopped);
+      attempt ??= new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => endAttempt(false), timeoutMs);
+        endAttempt = (connected) => {
+          clearTimeout(timer);
+          attempt = null;
+          resolve(connected);
+        };
+        renewed = noLogin = false;
+        forgetToken();
+        if (provider.configuration.websocketProvider.status === "connected") connectOnceClosed = true;
+        else provider.connect();
+      });
+      return attempt;
     },
   };
 }

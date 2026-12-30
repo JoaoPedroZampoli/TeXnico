@@ -122,6 +122,9 @@ export function ProjectEditor({ projectId, projectName, role: initialRole, me }:
   const [mobileView, setMobileView] = useState<"files" | "code" | "pdf">("code");
   const [toast, setToast] = useState<{ text: string; error?: boolean } | null>(null);
   const [name, setName] = useState(projectName);
+  /** Signed out: finding out whether the person has already signed in from another tab. */
+  const [checkingLogin, setCheckingLogin] = useState(false);
+  const [tabBlocked, setTabBlocked] = useState(false);
   const [seenChat, setSeenChat] = useState(0);
 
   const editorRef = useRef<CodeEditorHandle>(null);
@@ -153,7 +156,13 @@ export function ProjectEditor({ projectId, projectName, role: initialRole, me }:
   // Signed out: when the person comes back to this tab, they may have signed in from another one.
   useEffect(() => {
     if (status !== "signed-out" || !collab) return;
-    const back = () => document.visibilityState === "visible" && collab.reconnect();
+    setTabBlocked(false);
+    const back = () => {
+      if (document.visibilityState !== "visible") return;
+      // Until it is known, the button must not work: it would end the login just made.
+      setCheckingLogin(true);
+      collab.reconnect().finally(() => setCheckingLogin(false));
+    };
     window.addEventListener("focus", back);
     document.addEventListener("visibilitychange", back);
     return () => {
@@ -452,6 +461,7 @@ export function ProjectEditor({ projectId, projectName, role: initialRole, me }:
 
   if (status === "signed-out") {
     const unsent = !!collab?.hasUnsent();
+    const login = `/login?next=${encodeURIComponent(`/project/${projectId}`)}`;
     return (
       <div className="flex h-dvh flex-col items-center justify-center gap-3 p-6 text-center">
         <AlertCircle className="text-amber-500" />
@@ -463,19 +473,28 @@ export function ProjectEditor({ projectId, projectName, role: initialRole, me }:
             continua sozinho.
           </p>
         )}
+        {tabBlocked && (
+          <p className="max-w-sm text-sm text-red-700">
+            O navegador bloqueou a nova aba.{" "}
+            <a href={login} target="_blank" rel="noreferrer" className="font-medium underline">
+              Abrir a página de entrada
+            </a>
+          </p>
+        )}
         <Button
           variant="primary"
           className="mt-2"
+          disabled={checkingLogin}
           onClick={async () => {
             // Opened before anything else, or the browser would block it.
             const tab = unsent ? window.open("", "_blank") : window;
             // Clears the cookies of the old login; otherwise the site could still take it as valid for a few minutes.
             await authClient.signOut().catch(() => {});
-            if (tab) tab.location.href = `/login?next=${encodeURIComponent(`/project/${projectId}`)}`;
-            else showToast("O navegador bloqueou a nova aba. Abra o site em outra aba, entre e volte para cá.", true);
+            if (tab) tab.location.href = login;
+            setTabBlocked(!tab);
           }}
         >
-          Entrar de novo
+          {checkingLogin ? "Verificando…" : "Entrar de novo"}
         </Button>
       </div>
     );

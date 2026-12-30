@@ -28,7 +28,7 @@ export interface Collab {
   provider: HocuspocusProvider;
   /** See connectProject(). */
   hasUnsent: () => boolean;
-  reconnect: () => void;
+  reconnect: () => Promise<boolean>;
 }
 
 export interface Me {

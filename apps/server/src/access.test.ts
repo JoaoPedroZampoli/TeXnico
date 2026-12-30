@@ -142,13 +142,13 @@ test("o texto escrito offline é enviado quando a pessoa entra de novo", async (
   assert.ok(hasUnsent());
 
   // Back to the tab without having signed in: nothing changes on the screen.
-  reconnect();
-  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(await reconnect(), false);
   assert.equal(seen.status, "signed-out");
 
   await login("s-nova-2");
   sid = "s-nova-2";
-  reconnect();
+  // Coming back fires more than one event; both get the answer.
+  assert.deepEqual(await Promise.all([reconnect(), reconnect()]), [true, true]);
   await until("enviar o texto", () => seen.status === "connected" && !hasUnsent() && !!server.hocuspocus.documents.get("p")?.getText("t").toString().includes("offline-2 "));
 });
 
