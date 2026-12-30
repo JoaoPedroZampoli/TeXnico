@@ -206,7 +206,10 @@ Aplique as migrações do banco **antes** de a versão nova do site entrar no ar
    ```
    No PowerShell: `$env:DATABASE_URL='<string do Neon>'; npm run db:migrate; Remove-Item Env:DATABASE_URL`
 2. Faça o merge na `main`; a Vercel publica o site.
-3. Na VM, atualize o servidor: `git pull && sudo docker compose -f docker-compose.server.yml up -d --build` (na pasta `deploy`).
+3. Na VM, na pasta `deploy`, rode `git pull` e compare o seu `server.env` com o `server.env.example`: uma variável
+   obrigatória que falte impede o servidor de iniciar. Quem publicou antes da criptografia precisa acrescentar
+   `DATA_ENCRYPTION_KEY` (gere com `openssl rand -base64 32` e **guarde uma cópia**: sem ela não dá para abrir os projetos).
+4. Atualize o servidor: `sudo docker compose -f docker-compose.server.yml up -d --build`.
 
 ---
 
