@@ -187,13 +187,12 @@ export function createFolder(doc: Y.Doc, parentId: string | null, name: string):
 }
 
 /**
- * Call before deleting or moving `ids`. When folders are inside each other, the one shown at the root still has one of
- * them stored as its parent: it would disappear, or move along. Stores the parent that people see.
+ * Call before deleting or moving something. When folders are inside each other, the one shown at the root still has
+ * another of them stored as its parent: it would disappear, or move along. Stores the parent that people see.
  */
-function settleParents(files: Y.Map<FileEntry>, ids: string[]) {
+function settleParents(files: Y.Map<FileEntry>) {
   const settled: FileEntry[] = [];
   files.forEach((f, id) => {
-    if (f.parentId === null || !ids.includes(f.parentId)) return;
     const parentId = parentOf(files, id);
     if (parentId !== f.parentId) settled.push({ ...f, parentId });
   });
@@ -204,7 +203,7 @@ export function deleteEntry(doc: Y.Doc, id: string) {
   const ids = descendantIds(doc, id);
   doc.transact(() => {
     const files = getFiles(doc);
-    settleParents(files, ids);
+    settleParents(files);
     const contents = getContents(doc);
     const settings = getSettingsMap(doc);
     for (const i of ids) {
@@ -218,7 +217,7 @@ export function deleteEntry(doc: Y.Doc, id: string) {
 export function updateEntry(doc: Y.Doc, id: string, patch: Partial<Pick<FileEntry, "name" | "parentId">>) {
   const files = getFiles(doc);
   doc.transact(() => {
-    if (patch.parentId !== undefined) settleParents(files, [id]);
+    if (patch.parentId !== undefined) settleParents(files);
     const cur = files.get(id);
     if (cur) files.set(id, { ...cur, ...patch });
   });

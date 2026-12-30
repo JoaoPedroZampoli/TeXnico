@@ -43,6 +43,14 @@ test("duas pessoas movendo uma pasta para dentro da outra: nada some nem trava",
   assert.deepEqual(paths(a), ["A", "A/D"]);
 });
 
+test("três pastas uma dentro da outra: mover uma não arrasta a que aparece na raiz", () => {
+  const doc = new Y.Doc();
+  for (const [id, parent] of [["A", "B"], ["B", "C"], ["C", "A"]]) getFiles(doc).set(id, folder(id, parent));
+  assert.deepEqual(paths(doc), ["A", "A/C", "A/C/B"]);
+  updateEntry(doc, "C", { parentId: null });
+  assert.deepEqual(paths(doc), ["A", "C", "C/B"]);
+});
+
 test("trocar só o que mudou nunca parte um emoji ao meio", () => {
   const swap = (from: string, to: string) => {
     const text = new Y.Doc().getText();
