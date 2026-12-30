@@ -1,10 +1,9 @@
-import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import * as Y from "yjs";
 import type { Hocuspocus } from "@hocuspocus/server";
-import { asset, eq, getDb, inArray, project } from "@texcollab/db";
+import { and, asset, eq, getDb, inArray, project } from "./db";
 import {
   getContents,
   listFiles,
@@ -13,7 +12,11 @@ import {
   validateFileName,
   type Compiler,
 } from "@texcollab/shared";
+import { HttpError } from "./auth";
 import { env } from "./env";
+import { createSlots } from "./limits";
+import { latexmkArgs, projectEnv, removeSymlinks, run, seedTexCache } from "./sandbox";
+import { loadProjectState, vault } from "./vault";
 import { parseBibLog, parseLatexLog, type Diagnostic } from "./logparser";
 
 export interface SnapshotFile {
@@ -34,11 +37,11 @@ export async function snapshotProject(hocuspocus: Hocuspocus, projectId: string)
   let doc: Y.Doc | undefined = hocuspocus.documents.get(projectId);
   let temporary = false;
   if (!doc) {
-    const rows = await getDb().select({ ydoc: project.ydoc }).from(project).where(eq(project.id, projectId)).limit(1);
-    if (!rows.length) throw new Error("Projeto não encontrado");
+    const { exists, state } = await loadProjectState(projectId);
+    if (!exists) throw new Error("Projeto não encontrado");
     doc = new Y.Doc();
     temporary = true;
-    if (rows[0].ydoc) Y.applyUpdate(doc, rows[0].ydoc);
+    if (state) Y.applyUpdate(doc, state);
   }
   try {
     const contents = getContents(doc);
@@ -66,18 +69,7 @@ function withProjectLock<T>(projectId: string, fn: () => Promise<T>): Promise<T>
   return next;
 }
 
-let running = 0;
-const waiting: (() => void)[] = [];
-async function withSlot<T>(fn: () => Promise<T>): Promise<T> {
-  if (running >= env.maxConcurrentCompiles) await new Promise<void>((r) => waiting.push(r));
-  running++;
-  try {
-    return await fn();
-  } finally {
-    running--;
-    waiting.shift()?.();
-  }
-}
+const withSlot = createSlots(env.maxConcurrentCompiles);
 
 /* ---------------- workspace sync ---------------- */
 
@@ -91,10 +83,12 @@ function safeJoin(root: string, rel: string): string | null {
   return full.startsWith(root + path.sep) ? full : null;
 }
 
+/** Writes the project to disk. `skipped` lists files left out because of their names. */
 async function syncWorkspace(projectId: string, snapshot: ProjectSnapshot, clean: boolean) {
   const dir = projectDir(projectId);
   if (clean) await fs.rm(dir, { recursive: true, force: true });
   await fs.mkdir(dir, { recursive: true });
+  await removeSymlinks(dir);
 
   let manifest: Record<string, string> = {};
   try {
@@ -102,11 +96,15 @@ async function syncWorkspace(projectId: string, snapshot: ProjectSnapshot, clean
   } catch {}
 
   const next: Record<string, string> = {};
+  const skipped: string[] = [];
   const needAssets: { full: string; assetId: string }[] = [];
 
   for (const f of snapshot.files) {
     const full = safeJoin(dir, f.path);
-    if (!full) continue;
+    if (!full) {
+      skipped.push(f.path);
+      continue;
+    }
     const key = f.kind === "text" ? "sha1:" + createHash("sha1").update(f.content ?? "").digest("hex") : "asset:" + f.assetId;
     next[f.path] = key;
     const exists = await fs.stat(full).then(() => true, () => false);
@@ -118,8 +116,8 @@ async function syncWorkspace(projectId: string, snapshot: ProjectSnapshot, clean
 
   if (needAssets.length) {
     const ids = [...new Set(needAssets.map((a) => a.assetId))];
-    const rows = await getDb().select({ id: asset.id, data: asset.data }).from(asset).where(inArray(asset.id, ids));
-    const byId = new Map(rows.map((r) => [r.id, r.data]));
+    const rows = await getDb().select({ id: asset.id, data: asset.data }).from(asset).where(and(eq(asset.projectId, projectId), inArray(asset.id, ids)));
+    const byId = new Map(rows.map((r) => [r.id, vault.open("asset", r.id, r.data)]));
     for (const a of needAssets) {
       const data = byId.get(a.assetId);
       if (data) await fs.writeFile(a.full, data);
@@ -133,55 +131,10 @@ async function syncWorkspace(projectId: string, snapshot: ProjectSnapshot, clean
     if (full) await fs.rm(full, { force: true });
   }
   await fs.writeFile(path.join(dir, MANIFEST), JSON.stringify(next));
-  return dir;
+  return { dir, skipped };
 }
 
 /* ---------------- running latexmk ---------------- */
-
-interface RunResult {
-  code: number | null;
-  output: string;
-  timedOut: boolean;
-}
-
-const TEX_ENV = {
-  // Hardening: only TeX Live's restricted shell-escape whitelist (epstopdf, bibtex, makeindex…),
-  // and no reading/writing outside the project directory.
-  shell_escape: "p",
-  openin_any: "p",
-  openout_any: "p",
-  // Do not wrap log lines at 79 chars — makes the log parseable.
-  max_print_line: "10000",
-  error_line: "254",
-  half_error_line: "238",
-};
-
-function run(cmd: string, args: string[], cwd: string, timeoutMs: number): Promise<RunResult> {
-  return new Promise((resolve) => {
-    let output = "";
-    let timedOut = false;
-    const child = spawn(cmd, args, { cwd, env: { ...process.env, ...TEX_ENV }, detached: true, stdio: ["ignore", "pipe", "pipe"] });
-    const append = (b: Buffer) => {
-      if (output.length < 400_000) output += b.toString("utf8");
-    };
-    child.stdout.on("data", append);
-    child.stderr.on("data", append);
-    const timer = setTimeout(() => {
-      timedOut = true;
-      try {
-        process.kill(-child.pid!, "SIGKILL");
-      } catch {}
-    }, timeoutMs);
-    child.on("error", (err) => {
-      clearTimeout(timer);
-      resolve({ code: -1, output: output + `\n${err.message}`, timedOut });
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({ code, output, timedOut });
-    });
-  });
-}
 
 const ENGINE_FLAG: Record<Compiler, string> = { pdflatex: "-pdf", xelatex: "-xelatex", lualatex: "-lualatex" };
 
@@ -203,9 +156,27 @@ export function getBuild(projectId: string, buildId: string) {
   return b && b.buildId === buildId ? b : null;
 }
 
-export function compileProject(hocuspocus: Hocuspocus, projectId: string, opts: { clean?: boolean } = {}) {
-  return withProjectLock(projectId, () =>
+interface QueuedCompile {
+  clean: boolean;
+  result: Promise<CompileResult>;
+}
+const MAX_QUEUED = 50;
+/** Compilations that have not started yet: at most one per project. */
+const queued = new Map<string, QueuedCompile>();
+
+export async function compileProject(hocuspocus: Hocuspocus, projectId: string, opts: { clean?: boolean } = {}): Promise<CompileResult> {
+  // Someone already asked for a compilation that has not started: it will include the latest text, so share it.
+  const waiting = queued.get(projectId);
+  if (waiting) {
+    waiting.clean ||= !!opts.clean;
+    return waiting.result;
+  }
+  if (queued.size >= MAX_QUEUED) throw new HttpError(503, "Há muitas compilações na fila. Tente de novo em instantes.");
+  const job: QueuedCompile = { clean: !!opts.clean, result: undefined! };
+  queued.set(projectId, job);
+  job.result = withProjectLock(projectId, () =>
     withSlot(async (): Promise<CompileResult> => {
+      queued.delete(projectId);
       const started = Date.now();
       const snapshot = await snapshotProject(hocuspocus, projectId);
       if (!snapshot.mainPath) {
@@ -214,18 +185,31 @@ export function compileProject(hocuspocus: Hocuspocus, projectId: string, opts: 
           diagnostics: [{ level: "error", file: null, line: null, message: "Nenhum arquivo principal (.tex com \\documentclass) encontrado. Defina um arquivo principal nas configurações." }],
         };
       }
-      const dir = await syncWorkspace(projectId, snapshot, !!opts.clean);
-      const mainFull = safeJoin(dir, snapshot.mainPath)!;
+      const { dir, skipped } = await syncWorkspace(projectId, snapshot, job.clean);
+      const badNames = skipped.map((file): Diagnostic => ({
+        level: file === snapshot.mainPath ? "error" : "warning", file, line: null,
+        message: `"${file}" ficou fora da compilação porque o nome tem algo não permitido. Renomeie o arquivo ou a pasta.`,
+      }));
+      const mainFull = safeJoin(dir, snapshot.mainPath);
+      if (!mainFull) {
+        return {
+          status: "failure", buildId: null, log: "", output: "", durationMs: 0, timedOut: false,
+          mainPath: snapshot.mainPath, diagnostics: badNames,
+        };
+      }
       const mainDir = path.dirname(mainFull);
       const jobname = path.basename(mainFull).replace(/\.[^.]+$/, "");
       const pdfPath = path.join(mainDir, `${jobname}.pdf`);
 
+      if (snapshot.compiler === "lualatex") await seedTexCache(mainDir);
       const res = await run(
         "latexmk",
-        ["-norc", ENGINE_FLAG[snapshot.compiler], "-interaction=nonstopmode", "-file-line-error", "-synctex=1", "-f", "-cd", mainFull],
+        latexmkArgs(ENGINE_FLAG[snapshot.compiler], mainFull),
         dir,
         env.compileTimeoutMs,
+        projectEnv(mainDir),
       );
+      await removeSymlinks(dir);
 
       const log = await fs.readFile(path.join(mainDir, `${jobname}.log`), "utf8").catch(() => "");
       const blg = await fs.readFile(path.join(mainDir, `${jobname}.blg`), "utf8").catch(() => "");
@@ -233,7 +217,7 @@ export function compileProject(hocuspocus: Hocuspocus, projectId: string, opts: 
       let diagnostics = parseLatexLog(log, mainDir).map((d) =>
         d.file && relMainDir ? { ...d, file: path.posix.join(relMainDir, d.file) } : d,
       );
-      diagnostics = [...diagnostics, ...parseBibLog(blg)];
+      diagnostics = [...badNames, ...diagnostics, ...parseBibLog(blg)];
       if (res.timedOut) {
         diagnostics.unshift({ level: "error", file: null, line: null, message: `A compilação passou do limite de ${env.compileTimeoutMs / 1000}s e foi interrompida.` });
       } else if (res.code === -1) {
@@ -268,6 +252,41 @@ export function compileProject(hocuspocus: Hocuspocus, projectId: string, opts: 
       };
     }),
   );
+  return job.result;
+}
+
+/* ---------------- cleanup ---------------- */
+
+/** Deletes the copy of a project that compilations keep on disk (which, unlike the database, is not encrypted). */
+function removeWorkspace(projectId: string) {
+  return withProjectLock(projectId, async () => {
+    latestBuild.delete(projectId);
+    await fs.rm(projectDir(projectId), { recursive: true, force: true });
+    await fs.rm(outputDir(projectId), { recursive: true, force: true });
+  });
+}
+
+async function existingProjects(ids: string[]): Promise<Set<string>> {
+  if (!ids.length) return new Set();
+  const rows = await getDb().select({ id: project.id }).from(project).where(inArray(project.id, ids));
+  return new Set(rows.map((r) => r.id));
+}
+
+export async function removeWorkspaceIfDeleted(projectId: string) {
+  if (!(await existingProjects([projectId])).has(projectId)) await removeWorkspace(projectId);
+}
+
+const IDLE_MS = 7 * 24 * 60 * 60_000;
+
+/** Removes copies of deleted projects and of projects not compiled for a week (the next compilation recreates them). */
+export async function sweepWorkspaces() {
+  const list = (kind: string) => fs.readdir(path.join(env.compileDir, kind)).catch(() => [] as string[]);
+  const ids = [...new Set([...(await list("projects")), ...(await list("output"))])];
+  const existing = await existingProjects(ids);
+  for (const id of ids) {
+    const lastUse = await fs.stat(path.join(projectDir(id), MANIFEST)).then((s) => s.mtimeMs, () => Date.now());
+    if (!existing.has(id) || Date.now() - lastUse > IDLE_MS) await removeWorkspace(id);
+  }
 }
 
 /* ---------------- SyncTeX ---------------- */

@@ -1,4 +1,4 @@
-import { boolean, customType, index, integer, pgTable, primaryKey, text, timestamp } from "drizzle-orm/pg-core";
+import { bigint, boolean, customType, index, integer, pgTable, primaryKey, text, timestamp } from "drizzle-orm/pg-core";
 
 const bytea = customType<{ data: Uint8Array; driverData: Buffer }>({
   dataType: () => "bytea",
@@ -54,6 +54,14 @@ export const verification = pgTable("verification", {
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
 
+/** Login attempts per address, shared by all instances of the website. */
+export const rateLimit = pgTable("rate_limit", {
+  id: text("id").primaryKey(),
+  key: text("key").notNull().unique(),
+  count: integer("count").notNull(),
+  lastRequest: bigint("last_request", { mode: "number" }).notNull(),
+});
+
 /* ---------- App tables ---------- */
 
 export type Role = "owner" | "editor" | "viewer";
@@ -62,7 +70,7 @@ export const project = pgTable("project", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
   ownerId: text("owner_id").notNull().references(() => user.id, { onDelete: "cascade" }),
-  /** Encoded Yjs state (file tree + contents + settings + chat). */
+  /** Encoded Yjs state (file tree + contents + settings + chat), encrypted by the server (see apps/server/src/crypto.ts). */
   ydoc: bytea("ydoc"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
@@ -95,10 +103,37 @@ export const asset = pgTable(
   {
     id: text("id").primaryKey(),
     projectId: text("project_id").notNull().references(() => project.id, { onDelete: "cascade" }),
+    /** Encrypted by the server. */
     data: bytea("data").notNull(),
     mime: text("mime").notNull(),
     size: integer("size").notNull(),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => [index("asset_project_idx").on(t.projectId)],
+);
+
+export type VersionKind = "auto" | "manual" | "backup";
+
+/**
+ * Point-in-time copies of a project's files (not chat or comments), for the version history.
+ * `data` is gzip-compressed JSON (see VersionSnapshot in @texcollab/shared), encrypted by the server.
+ */
+export const projectVersion = pgTable(
+  "project_version",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id").notNull().references(() => project.id, { onDelete: "cascade" }),
+    /** auto: periodic; manual: saved by someone; backup: taken right before a restore. */
+    kind: text("kind").$type<VersionKind>().notNull(),
+    label: text("label"),
+    /** Users who changed the project since the previous version. */
+    authorIds: text("author_ids").array().notNull().default([]),
+    /** Uploaded files referenced by this version, so garbage collection keeps them. */
+    assetIds: text("asset_ids").array().notNull().default([]),
+    contentHash: text("content_hash").notNull(),
+    data: bytea("data").notNull(),
+    size: integer("size").notNull(),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("project_version_project_idx").on(t.projectId, t.createdAt)],
 );

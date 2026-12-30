@@ -118,7 +118,7 @@ export function ProjectsDashboard({
             ))}
           </div>
           <div className="relative ml-auto w-full sm:w-64">
-            <Search size={15} className="absolute top-1/2 left-3 -translate-y-1/2 text-zinc-400" />
+            <Search size={15} className="absolute top-1/2 left-3 -translate-y-1/2 text-zinc-500" />
             <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Buscar projetos" className="pl-9" />
           </div>
         </div>

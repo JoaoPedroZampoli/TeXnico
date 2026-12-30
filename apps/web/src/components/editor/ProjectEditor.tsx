@@ -15,7 +15,9 @@ import {
   FileArchive,
   FileDown,
   FolderTree,
+  History,
   MessageSquare,
+  MessageSquareText,
   MoreVertical,
   PanelLeft,
   Play,
@@ -25,20 +27,32 @@ import {
   TriangleAlert,
   WifiOff,
 } from "lucide-react";
-import { COMPILERS, getContents, getSettingsMap, resolveMainFile, type Compiler, type ResolvedFile } from "@texcollab/shared";
+import {
+  applyCommentOp,
+  COMPILERS,
+  createAnchor,
+  getContents,
+  getSettingsMap,
+  resolveAnchor,
+  resolveMainFile,
+  type CommentOp,
+  type CommentThread,
+  type Compiler,
+  type ResolvedFile,
+} from "@texcollab/shared";
 import { renameProject } from "@/lib/actions";
 import { Avatar, Button, cn, Logo, Menu, MenuItem, Spinner } from "../ui";
 import { ChatPanel } from "./ChatPanel";
+import { CommentsPanel, type CommentDraft } from "./CommentsPanel";
 import { CodeEditor, type CodeEditorHandle } from "./CodeEditor";
 import { FileTree } from "./FileTree";
-import { useChat, useCollab, useFiles, usePresence, useSettings, type Me } from "./hooks";
+import { useChat, useCollab, useComments, useFiles, usePresence, useSettings, type Me, type Role } from "./hooks";
 import { LogPanel } from "./LogPanel";
 import { PdfViewer } from "./PdfViewer";
 import { api, saveBlob } from "./realtime";
 import { ShareDialog } from "./ShareDialog";
 import type { CompileResult, Diagnostic, SynctexBox } from "./types";
-
-type Role = "owner" | "editor" | "viewer";
+import { VersionHistory } from "./VersionHistory";
 
 const COMPILER_LABEL: Record<Compiler, string> = { pdflatex: "pdfLaTeX", xelatex: "XeLaTeX", lualatex: "LuaLaTeX" };
 
@@ -74,13 +88,14 @@ function useIsMobile() {
   return mobile;
 }
 
-export function ProjectEditor({ projectId, projectName, role, me }: { projectId: string; projectName: string; role: Role; me: Me }) {
+export function ProjectEditor({ projectId, projectName, role: initialRole, me }: { projectId: string; projectName: string; role: Role; me: Me }) {
   const router = useRouter();
-  const { collab, status, synced } = useCollab(projectId, me);
+  const { collab, status, synced, role } = useCollab(projectId, me, initialRole);
   const doc = collab?.doc ?? null;
   const files = useFiles(doc);
   const settings = useSettings(doc);
   const chat = useChat(doc);
+  const threads = useComments(doc);
   const presence = usePresence(collab?.provider ?? null, me.id);
   const readOnly = role === "viewer";
   const isMobile = useIsMobile();
@@ -94,6 +109,10 @@ export function ProjectEditor({ projectId, projectName, role, me }: { projectId:
   const [chatOpen, setChatOpen] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [shareOpen, setShareOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [draft, setDraft] = useState<CommentDraft | null>(null);
   const [highlight, setHighlight] = useState<{ boxes: SynctexBox[]; nonce: number } | null>(null);
   const [autoCompile, setAutoCompile] = useLocalStorage("texcollab:autoCompile", false);
   const [lastFile, setLastFile] = useLocalStorage<string | null>(`texcollab:lastFile:${projectId}`, null);
@@ -103,7 +122,7 @@ export function ProjectEditor({ projectId, projectName, role, me }: { projectId:
   const [seenChat, setSeenChat] = useState(0);
 
   const editorRef = useRef<CodeEditorHandle>(null);
-  const pendingJump = useRef<{ line: number } | null>(null);
+  const pendingJump = useRef<{ line: number } | { pos: number } | null>(null);
   const compilingRef = useRef(false);
   const queued = useRef(false);
 
@@ -113,6 +132,20 @@ export function ProjectEditor({ projectId, projectName, role, me }: { projectId:
     setToast({ text, error });
     setTimeout(() => setToast((t) => (t?.text === text ? null : t)), error ? 6000 : 3000);
   }, []);
+
+  // The owner changed our permission while the project is open.
+  const prevRole = useRef(role);
+  useEffect(() => {
+    if (prevRole.current === role) return;
+    prevRole.current = role;
+    showToast(
+      role === "viewer"
+        ? "Sua permissão mudou: agora você só pode ler este projeto."
+        : role === "owner"
+          ? "Agora você é o dono deste projeto."
+          : "Sua permissão mudou: agora você pode editar este projeto.",
+    );
+  }, [role, showToast]);
 
   /* ---------- open the main (or last) file once synced ---------- */
   useEffect(() => {
@@ -137,9 +170,9 @@ export function ProjectEditor({ projectId, projectName, role, me }: { projectId:
   // Apply a pending "go to line" after the editor switched files.
   useEffect(() => {
     if (pendingJump.current && editorRef.current) {
-      const { line } = pendingJump.current;
+      const jump = pendingJump.current;
       pendingJump.current = null;
-      requestAnimationFrame(() => editorRef.current?.gotoLine(line));
+      requestAnimationFrame(() => ("line" in jump ? editorRef.current?.gotoLine(jump.line) : editorRef.current?.reveal(jump.pos)));
     }
   }, [activeFileId]);
 
@@ -263,6 +296,59 @@ export function ProjectEditor({ projectId, projectName, role, me }: { projectId:
     },
     [result, projectId, files, openFile, showToast],
   );
+
+  /* ---------- comments ---------- */
+
+  // Editors write to the shared document directly; viewers (read-only connection) go through the server.
+  const commentOp = useCallback(
+    async (op: CommentOp): Promise<boolean> => {
+      if (!collab) return false;
+      if (!readOnly) {
+        const error = applyCommentOp(collab.doc, op, { id: me.id, name: me.name, canModerate: true });
+        if (error) showToast(error, true);
+        else if (op.type === "create") setActiveThreadId(op.threadId);
+        return !error;
+      }
+      try {
+        await api.json(`/projects/${projectId}/comments`, { op });
+        if (op.type === "create") setActiveThreadId(op.threadId);
+        return true;
+      } catch (e) {
+        showToast((e as Error).message, true);
+        return false;
+      }
+    },
+    [collab, readOnly, me.id, me.name, projectId, showToast],
+  );
+
+  const startComment = useCallback(
+    (from: number, to: number) => {
+      const ytext = activeFileId && doc ? getContents(doc).get(activeFileId) : undefined;
+      if (!ytext || !activeFileId) return;
+      const quote = ytext.toString().slice(from, to).replace(/\s+/g, " ").trim();
+      setDraft({ fileId: activeFileId, ...createAnchor(ytext, from, to), quote });
+      setActiveThreadId(null);
+      setCommentsOpen(true);
+    },
+    [activeFileId, doc],
+  );
+
+  const selectThread = useCallback(
+    (thread: CommentThread) => {
+      setActiveThreadId(thread.id);
+      if (!doc || !files.some((f) => f.id === thread.fileId)) return;
+      const pos = resolveAnchor(doc, thread)?.from;
+      if (pos === undefined) return;
+      if (thread.fileId === activeFileId) editorRef.current?.reveal(pos);
+      else {
+        pendingJump.current = { pos };
+        openFile(thread.fileId);
+      }
+    },
+    [doc, files, activeFileId, openFile],
+  );
+
+  const openComments = threads.filter((t) => !t.resolved).length;
 
   const jumpTo = (d: Diagnostic) => {
     const f = files.find((x) => x.path === d.file);
@@ -403,6 +489,22 @@ export function ProjectEditor({ projectId, projectName, role, me }: { projectId:
           )}
         </div>
 
+        <Button
+          size="icon"
+          variant="ghost"
+          className={cn("relative", commentsOpen && "bg-zinc-100")}
+          onClick={() => setCommentsOpen((o) => !o)}
+          title="Comentários"
+          aria-label="Comentários"
+        >
+          <MessageSquareText size={16} />
+          {openComments > 0 && <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold text-white">{openComments}</span>}
+        </Button>
+
+        <Button size="icon" variant="ghost" className="hidden sm:inline-flex" onClick={() => setHistoryOpen(true)} disabled={!doc} title="Histórico de versões" aria-label="Histórico de versões">
+          <History size={16} />
+        </Button>
+
         <Button size="icon" variant="ghost" className="relative" onClick={() => setChatOpen((o) => !o)} title="Chat" aria-label="Chat">
           <MessageSquare size={16} />
           {unread > 0 && <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-semibold text-white">{unread}</span>}
@@ -456,7 +558,7 @@ export function ProjectEditor({ projectId, projectName, role, me }: { projectId:
                 Compilar automaticamente
                 <input type="checkbox" checked={autoCompile} onChange={(e) => setAutoCompile(e.target.checked)} className="h-4 w-4 accent-zinc-900" />
               </label>
-              <p className="text-[11px] leading-relaxed text-zinc-400">
+              <p className="text-[11px] leading-relaxed text-zinc-500">
                 Atalhos: <kbd>Ctrl+S</kbd> compila · <kbd>Ctrl+Alt+→</kbd> mostra no PDF · dois cliques no PDF vão ao código.
               </p>
             </div>
@@ -507,6 +609,9 @@ export function ProjectEditor({ projectId, projectName, role, me }: { projectId:
                 </MenuItem>
                 <MenuItem icon={<RefreshCw size={14} />} onClick={() => (close(), compile(true))}>
                   Recompilar do zero
+                </MenuItem>
+                <MenuItem icon={<History size={14} />} disabled={!doc} onClick={() => (close(), setHistoryOpen(true))}>
+                  Histórico de versões
                 </MenuItem>
                 <MenuItem icon={<FileDown size={14} />} disabled={!result?.buildId} onClick={() => (close(), downloadPdf())}>
                   Baixar PDF
@@ -592,11 +697,11 @@ export function ProjectEditor({ projectId, projectName, role, me }: { projectId:
       </div>
       <div className="min-h-0 flex-1">
         {!synced || !collab ? (
-          <div className="flex h-full items-center justify-center gap-2 text-sm text-zinc-400">
+          <div className="flex h-full items-center justify-center gap-2 text-sm text-zinc-500">
             <Spinner /> Carregando projeto…
           </div>
         ) : !activeFile ? (
-          <div className="flex h-full items-center justify-center p-6 text-center text-sm text-zinc-400">Selecione um arquivo na lateral.</div>
+          <div className="flex h-full items-center justify-center p-6 text-center text-sm text-zinc-500">Selecione um arquivo na lateral.</div>
         ) : activeFile.kind === "text" ? (
           <CodeEditor
             ref={editorRef}
@@ -605,8 +710,15 @@ export function ProjectEditor({ projectId, projectName, role, me }: { projectId:
             fileName={activeFile.name}
             readOnly={readOnly}
             diagnostics={activeDiagnostics}
+            threads={threads}
+            activeThreadId={commentsOpen ? activeThreadId : null}
             onCompile={() => compile()}
             onSyncToPdf={syncToPdf}
+            onComment={startComment}
+            onSelectThread={(id) => {
+              setActiveThreadId(id);
+              setCommentsOpen(true);
+            }}
           />
         ) : (
           <BinaryPreview projectId={projectId} file={activeFile} onDownload={() => downloadFile(activeFile)} />
@@ -628,10 +740,10 @@ export function ProjectEditor({ projectId, projectName, role, me }: { projectId:
       ) : result ? (
         <span className={cn("flex items-center gap-1.5", result.status === "success" ? "text-zinc-500" : "text-red-600")}>
           {result.status === "success" ? "Compilado" : result.status === "error" ? "Compilado com erros" : "Falha na compilação"}
-          <span className="text-zinc-400">· {(result.durationMs / 1000).toFixed(1)}s</span>
+          <span className="text-zinc-500">· {(result.durationMs / 1000).toFixed(1)}s</span>
         </span>
       ) : (
-        <span className="text-zinc-400">PDF</span>
+        <span className="text-zinc-500">PDF</span>
       )}
       {result && (
         <button
@@ -639,10 +751,10 @@ export function ProjectEditor({ projectId, projectName, role, me }: { projectId:
           className={cn("ml-auto flex items-center gap-2 rounded-md px-2 py-1 text-xs hover:bg-zinc-100", logsOpen && "bg-zinc-100")}
           title="Erros e log"
         >
-          <span className={cn("flex items-center gap-1", errorCount ? "text-red-600" : "text-zinc-400")}>
+          <span className={cn("flex items-center gap-1", errorCount ? "text-red-600" : "text-zinc-500")}>
             <AlertCircle size={13} /> {errorCount}
           </span>
-          <span className={cn("flex items-center gap-1", warningCount ? "text-amber-600" : "text-zinc-400")}>
+          <span className={cn("flex items-center gap-1", warningCount ? "text-amber-600" : "text-zinc-500")}>
             <TriangleAlert size={13} /> {warningCount}
           </span>
           <span className="text-zinc-600">Logs</span>
@@ -656,7 +768,7 @@ export function ProjectEditor({ projectId, projectName, role, me }: { projectId:
       {pdfData ? (
         <PdfViewer data={pdfData} highlight={highlight} onInverseSearch={syncToCode} />
       ) : (
-        <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-sm text-zinc-400">
+        <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center text-sm text-zinc-500">
           {compiling || !synced ? (
             <>
               <Spinner size={18} /> Gerando PDF…
@@ -691,7 +803,37 @@ export function ProjectEditor({ projectId, projectName, role, me }: { projectId:
     </div>
   );
 
-  const chatPane = collab && <ChatPanel collab={collab} me={me} messages={chat} onClose={() => setChatOpen(false)} />;
+  const commentsPane = doc && (
+    <CommentsPanel
+      doc={doc}
+      threads={threads}
+      files={files}
+      activeFileId={activeFileId}
+      activeThreadId={activeThreadId}
+      draft={draft}
+      me={me}
+      canModerate={!readOnly}
+      onOp={commentOp}
+      onCancelDraft={() => setDraft(null)}
+      onSelect={(t) => {
+        selectThread(t);
+        if (isMobile) setCommentsOpen(false);
+      }}
+      onClose={() => (setCommentsOpen(false), setDraft(null))}
+    />
+  );
+
+  const chatPane = collab && (
+    <ChatPanel
+      collab={collab}
+      me={me}
+      messages={chat}
+      readOnly={readOnly}
+      projectId={projectId}
+      onError={(m) => showToast(m, true)}
+      onClose={() => setChatOpen(false)}
+    />
+  );
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden">
@@ -703,6 +845,7 @@ export function ProjectEditor({ projectId, projectName, role, me }: { projectId:
             <div className={cn("absolute inset-0", mobileView !== "code" && "invisible")}>{editorPane}</div>
             <div className={cn("absolute inset-0", mobileView !== "pdf" && "invisible")}>{pdfPane}</div>
             {chatOpen && <div className="absolute inset-0 z-20">{chatPane}</div>}
+            {commentsOpen && <div className="absolute inset-0 z-30">{commentsPane}</div>}
           </div>
           <nav className="grid shrink-0 grid-cols-3 border-t border-zinc-200 bg-white pb-[env(safe-area-inset-bottom)]">
             {([
@@ -713,7 +856,7 @@ export function ProjectEditor({ projectId, projectName, role, me }: { projectId:
               <button
                 key={k}
                 onClick={() => (setMobileView(k), setChatOpen(false))}
-                className={cn("flex flex-col items-center gap-0.5 py-2 text-[11px]", mobileView === k ? "text-zinc-900" : "text-zinc-400")}
+                className={cn("flex flex-col items-center gap-0.5 py-2 text-[11px]", mobileView === k ? "text-zinc-900" : "text-zinc-500")}
               >
                 <Icon size={18} />
                 {label}
@@ -755,10 +898,22 @@ export function ProjectEditor({ projectId, projectName, role, me }: { projectId:
             {editorPane}
           </Panel>
           <Separator className="w-px" />
+          {commentsOpen && (
+            <>
+              <Panel id="comments" defaultSize="20%" minSize={240} maxSize="40%">
+                {commentsPane}
+              </Panel>
+              <Separator className="w-px" />
+            </>
+          )}
           <Panel id="pdf-pane" defaultSize="42%" minSize="15%">
             {pdfPane}
           </Panel>
         </Group>
+      )}
+
+      {historyOpen && doc && (
+        <VersionHistory projectId={projectId} doc={doc} canEdit={!readOnly} isMobile={isMobile} onClose={() => setHistoryOpen(false)} onMessage={showToast} />
       )}
 
       <ShareDialog projectId={projectId} projectName={name} meId={me.id} open={shareOpen} onClose={() => setShareOpen(false)} />
@@ -828,7 +983,7 @@ function BinaryPreview({ projectId, file, onDownload }: { projectId: string; fil
         <button onClick={onDownload} className="font-medium text-zinc-900 underline-offset-2 hover:underline">
           Baixar
         </button>
-        <div className="mt-1 text-zinc-400">
+        <div className="mt-1 text-zinc-500">
           Use no LaTeX com <code className="text-zinc-600">\includegraphics{"{"}{file.path}{"}"}</code>
         </div>
       </div>

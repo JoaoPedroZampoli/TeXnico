@@ -9,12 +9,21 @@ RUN apt-get update \
       latexmk biber ghostscript make perl \
       texlive-latex-base texlive-latex-recommended texlive-latex-extra \
       texlive-fonts-recommended ${TEXLIVE_FONTS_EXTRA} \
-      texlive-science texlive-pictures texlive-bibtex-extra texlive-publishers \
+      texlive-science texlive-pictures texlive-bibtex-extra texlive-publishers texlive-font-utils \
       texlive-xetex texlive-luatex texlive-plain-generic texlive-humanities \
       texlive-lang-portuguese texlive-lang-english texlive-lang-spanish texlive-lang-european \
-      fonts-lmodern fonts-noto-core \
- && rm -rf /var/lib/apt/lists/* /usr/share/doc/* /usr/share/man/* \
- && luaotfload-tool --update || true
+      fontconfig fonts-lmodern fonts-noto-core \
+ && rm -rf /var/lib/apt/lists/* /usr/share/doc/* /usr/share/man/*
+
+# Font caches, built once here. Otherwise the first LuaLaTeX compilation takes over a minute (close to the time limit).
+# /opt/texcache is only a starting point: each project gets its own copy (see apps/server/src/sandbox.ts).
+ENV TEX_CACHE_SEED=/opt/texcache
+RUN mkdir /tmp/warm && cd /tmp/warm \
+ && printf '%s' '\documentclass{article}\usepackage{fontspec}\begin{document}\textbf{a} \textit{b} \texttt{c}\end{document}' > w.tex \
+ && TEXMFVAR=$TEX_CACHE_SEED TEXMFCACHE=$TEX_CACHE_SEED lualatex -interaction=nonstopmode w.tex \
+ && chmod -R a+rX $TEX_CACHE_SEED \
+ && fc-cache -s \
+ && cd / && rm -rf /tmp/warm
 
 WORKDIR /app
 COPY package.json package-lock.json ./

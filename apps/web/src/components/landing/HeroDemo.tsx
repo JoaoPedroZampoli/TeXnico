@@ -27,7 +27,7 @@ function highlight(line: string): ReactNode[] {
   while ((m = re.exec(line))) {
     if (m.index > last) out.push(line.slice(last, m.index));
     const t = m[0];
-    const cls = t.startsWith("\\") ? "text-violet-700" : t.startsWith("$") ? "text-emerald-700" : "text-zinc-400";
+    const cls = t.startsWith("\\") ? "text-violet-700" : t.startsWith("$") ? "text-emerald-700" : "text-zinc-500";
     out.push(
       <span key={k++} className={cls}>
         {t}
@@ -144,12 +144,12 @@ export function HeroDemo() {
       <div className="grid md:grid-cols-[170px_1fr_1fr]">
         {/* file tree */}
         <div className="hidden border-r border-zinc-100 bg-zinc-50/60 p-2 text-[12px] text-zinc-600 md:block">
-          <div className="px-2 pt-1 pb-2 text-[10px] font-semibold tracking-wider text-zinc-400 uppercase">Arquivos</div>
+          <div className="px-2 pt-1 pb-2 text-[10px] font-semibold tracking-wider text-zinc-500 uppercase">Arquivos</div>
           <div className="flex items-center gap-1.5 rounded-md px-2 py-1">
-            <Folder size={13} className="text-zinc-400" /> capitulos
+            <Folder size={13} className="text-zinc-500" /> capitulos
           </div>
           <div className="flex items-center gap-1.5 rounded-md py-1 pr-2 pl-6">
-            <FileText size={13} className="text-zinc-400" /> introducao.tex
+            <FileText size={13} className="text-zinc-500" /> introducao.tex
           </div>
           <div className="flex items-center gap-1.5 rounded-md bg-zinc-900 py-1 pr-2 pl-6 text-white">
             <FileText size={13} /> resultados.tex
@@ -159,10 +159,10 @@ export function HeroDemo() {
             </span>
           </div>
           <div className="flex items-center gap-1.5 rounded-md px-2 py-1">
-            <FileText size={13} className="text-zinc-400" /> main.tex
+            <FileText size={13} className="text-zinc-500" /> main.tex
           </div>
           <div className="flex items-center gap-1.5 rounded-md px-2 py-1">
-            <BookMarked size={13} className="text-zinc-400" /> referencias.bib
+            <BookMarked size={13} className="text-zinc-500" /> referencias.bib
           </div>
         </div>
 
@@ -171,7 +171,7 @@ export function HeroDemo() {
           {lines.map((l, i) => (
             <div key={i} className="flex">
               <span className="w-9 shrink-0 pr-3 text-right text-zinc-300 select-none">{i + 1}</span>
-              <span className="min-w-0 pr-3 whitespace-pre text-zinc-800">
+              <span className="min-w-0 pr-3 break-words whitespace-pre-wrap text-zinc-800 md:whitespace-pre">
                 {l.cursor ? (
                   <>
                     {highlight(l.text.slice(0, l.cursor.at))}
@@ -187,7 +187,7 @@ export function HeroDemo() {
         </div>
 
         {/* pdf */}
-        <div className="hidden bg-zinc-100 p-5 md:block">
+        <div className="border-t border-zinc-100 bg-zinc-100 p-5 md:border-t-0">
           <div className="relative mx-auto min-h-[260px] max-w-[300px] bg-white px-7 py-6 font-paper text-[12.5px] leading-relaxed text-zinc-900 shadow-sm">
             {phase === "compiling" && <div className="absolute inset-x-0 top-0 h-0.5 animate-pulse bg-brand-500" />}
             <div className="text-[16px] font-semibold">

@@ -1,6 +1,9 @@
 import * as Y from "yjs";
 
 export * from "./templates";
+export * from "./versions";
+export * from "./diff";
+export * from "./comments";
 
 /**
  * A project is a single Y.Doc with four top-level shared types:
@@ -8,6 +11,7 @@ export * from "./templates";
  *  - contents: Y.Map<Y.Text>     — the text content of every text file, keyed by file id
  *  - settings: Y.Map<unknown>    — project settings (main file, compiler)
  *  - chat:     Y.Array<ChatMessage>
+ *  - comments: Y.Map<Y.Map>          — comment threads anchored to text (see comments.ts)
  *
  * Binary files (images, PDFs…) live in the database; the tree only references them by assetId.
  */
@@ -80,19 +84,43 @@ export function validateFileName(name: string): string | null {
   if (n.length > 120) return "Nome muito longo.";
   if (n === "." || n === "..") return "Nome inválido.";
   if (/[\/\\\x00-\x1f:*?"<>|]/.test(n)) return 'O nome não pode conter / \\ : * ? " < > |';
+  // latexmk runs its tools through a shell, where "`" and "$" are special even inside quotes, and a leading "-" is an option.
+  if (/[`$]/.test(n)) return "O nome não pode conter ` nem $.";
+  if (n.startsWith("-")) return "O nome não pode começar com -.";
   if (FORBIDDEN_NAMES.has(n.toLowerCase())) return "Esse nome de arquivo não é permitido.";
   return null;
 }
 
-/** Full path of a file inside the project, e.g. "chapters/intro.tex". Returns null for orphans/cycles. */
-export function filePath(files: Map<string, FileEntry> | Y.Map<FileEntry>, id: string): string | null {
+type FileMap = Map<string, FileEntry> | Y.Map<FileEntry>;
+
+/**
+ * Parent of an entry. Two people moving folders at the same time can put each one inside the other; everybody then
+ * sees the one with the smallest id at the root, so nothing disappears from the project.
+ */
+function parentOf(files: FileMap, id: string): string | null {
+  const parentId = files.get(id)?.parentId ?? null;
+  const seen = new Set<string>();
+  let smallest = true;
+  for (let p = parentId; p !== null && !seen.has(p); p = files.get(p)?.parentId ?? null) {
+    if (p === id) return smallest ? null : parentId;
+    if (p < id) smallest = false;
+    seen.add(p);
+  }
+  return parentId;
+}
+
+/** Full path of a file inside the project, e.g. "chapters/intro.tex". Returns null for orphans. */
+export function filePath(files: FileMap, id: string): string | null {
   const parts: string[] = [];
   let cur = files.get(id);
+  let curId = id;
   let guard = 0;
   while (cur) {
     parts.unshift(cur.name);
-    if (cur.parentId === null) return parts.join("/");
-    cur = files.get(cur.parentId);
+    const parentId = parentOf(files, curId);
+    if (parentId === null) return parts.join("/");
+    curId = parentId;
+    cur = files.get(parentId);
     if (++guard > 64) return null;
   }
   return null;
@@ -107,7 +135,7 @@ export function listFiles(doc: Y.Doc): ResolvedFile[] {
   const out: ResolvedFile[] = [];
   files.forEach((entry, id) => {
     const path = filePath(files, id);
-    if (path) out.push({ ...entry, path });
+    if (path) out.push({ ...entry, parentId: parentOf(files, id), path });
   });
   return out.sort((a, b) => a.path.localeCompare(b.path));
 }
@@ -123,13 +151,14 @@ export function findChild(doc: Y.Doc, parentId: string | null, name: string): Fi
 /** Ids of the entry and all of its descendants. */
 export function descendantIds(doc: Y.Doc, id: string): string[] {
   const files = getFiles(doc);
-  const result = [id];
-  for (let i = 0; i < result.length; i++) {
-    files.forEach((f) => {
-      if (f.parentId === result[i]) result.push(f.id);
+  const result = new Set([id]);
+  // A Set also visits what is added while looping, and ignores repeats (folders inside each other).
+  for (const parent of result) {
+    files.forEach((_, child) => {
+      if (parentOf(files, child) === parent) result.add(child);
     });
   }
-  return result;
+  return [...result];
 }
 
 export function createTextFile(doc: Y.Doc, parentId: string | null, name: string, content = ""): FileEntry {
@@ -190,4 +219,26 @@ export function colorForUser(id: string): { color: string; colorLight: string } 
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
   const hue = h % 360;
   return { color: `hsl(${hue} 70% 45%)`, colorLight: `hsl(${hue} 70% 45% / 0.2)` };
+}
+
+/** Profile pictures come from Google or GitHub. Any other address could be used to track whoever sees it. */
+export function avatarUrl(image: string | null | undefined): string | null {
+  return image && /^https:\/\/(lh\d+\.googleusercontent\.com|avatars\.githubusercontent\.com)\//.test(image) ? image : null;
+}
+
+/* ---------- chat ---------- */
+
+export const MAX_CHAT_MESSAGES = 500;
+export const MAX_CHAT_TEXT = 4000;
+
+/** Appends a chat message, keeping only the most recent MAX_CHAT_MESSAGES. Returns false for an empty message. */
+export function appendChatMessage(doc: Y.Doc, author: { id: string; name: string }, rawText: string): boolean {
+  const text = rawText.trim().slice(0, MAX_CHAT_TEXT);
+  if (!text) return false;
+  const chat = getChat(doc);
+  doc.transact(() => {
+    chat.push([{ id: newId(), userId: author.id, name: author.name, color: colorForUser(author.id).color, text, at: Date.now() }]);
+    if (chat.length > MAX_CHAT_MESSAGES) chat.delete(0, chat.length - MAX_CHAT_MESSAGES);
+  });
+  return true;
 }

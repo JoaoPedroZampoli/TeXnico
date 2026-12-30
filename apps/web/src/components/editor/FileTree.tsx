@@ -167,7 +167,7 @@ export function FileTree({ collab, files, activeFileId, mainFileId, readOnly, pr
   function renderDraftInput(depth: number, initial = "", kind: "text" | "folder" = "text") {
     return (
       <div className="flex items-center gap-1.5 py-0.5 pr-2" style={{ paddingLeft: 8 + depth * 14 + 16 }}>
-        <span className="text-zinc-400">{kind === "folder" ? <Folder size={15} /> : <FileText size={15} />}</span>
+        <span className="text-zinc-500">{kind === "folder" ? <Folder size={15} /> : <FileText size={15} />}</span>
         <input
           autoFocus
           defaultValue={initial}
@@ -235,7 +235,7 @@ export function FileTree({ collab, files, activeFileId, mainFileId, readOnly, pr
                   size={12}
                   className={cn("shrink-0 transition-transform", f.kind !== "folder" && "invisible", isOpen && "rotate-90")}
                 />
-                <span className={cn("shrink-0", f.id === activeFileId ? "text-white" : "text-zinc-400")}>{iconFor(f, isOpen)}</span>
+                <span className={cn("shrink-0", f.id === activeFileId ? "text-white" : "text-zinc-500")}>{iconFor(f, isOpen)}</span>
                 <span className="min-w-0 flex-1 truncate">{f.name}</span>
                 {f.id === mainFileId && (
                   <Star size={12} className={cn("shrink-0", f.id === activeFileId ? "fill-white text-white" : "fill-amber-400 text-amber-400")} aria-label="Arquivo principal" />
@@ -254,7 +254,7 @@ export function FileTree({ collab, files, activeFileId, mainFileId, readOnly, pr
                       <button
                         onClick={onClick}
                         className={cn(
-                          "rounded p-0.5 opacity-0 group-hover:opacity-100",
+                          "rounded p-0.5 opacity-0 group-hover:opacity-100 focus-visible:opacity-100",
                           open && "opacity-100",
                           f.id === activeFileId ? "hover:bg-white/20" : "hover:bg-zinc-300/60",
                         )}
@@ -340,7 +340,7 @@ export function FileTree({ collab, files, activeFileId, mainFileId, readOnly, pr
         {...dragHandlers(null)}
       >
         {renderLevel(null, 0)}
-        {!readOnly && <p className="px-2 pt-4 pb-2 text-[11px] leading-relaxed text-zinc-400">Arraste arquivos do computador para cá para enviá-los.</p>}
+        {!readOnly && <p className="px-2 pt-4 pb-2 text-[11px] leading-relaxed text-zinc-500">Arraste arquivos do computador para cá para enviá-los.</p>}
       </div>
       <input
         ref={uploadInput}

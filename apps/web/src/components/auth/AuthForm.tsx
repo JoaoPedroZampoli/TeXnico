@@ -3,8 +3,10 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { MailCheck } from "lucide-react";
 import { authClient } from "@/lib/auth-client";
-import { Button, Input, Logo, Spinner } from "@/components/ui";
+import { AuthShell, Field, Notice, TextLink } from "@/components/auth/AuthShell";
+import { Button, Spinner } from "@/components/ui";
 
 function GitHubIcon() {
   return (
@@ -31,6 +33,7 @@ const ERRORS: Record<string, string> = {
   USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL: "Já existe uma conta com esse e-mail.",
   PASSWORD_TOO_SHORT: "A senha precisa ter pelo menos 8 caracteres.",
   INVALID_EMAIL: "E-mail inválido.",
+  EMAIL_NOT_VERIFIED: "Confirme seu e-mail antes de entrar. Enviamos um novo link para você; olhe também a caixa de spam.",
 };
 
 export function AuthForm({
@@ -38,12 +41,16 @@ export function AuthForm({
   next,
   providers,
   showSetupHint = false,
+  notice,
 }: {
   mode: "login" | "signup";
+  /** Where to go after signing in. Must already be sanitized with safeNext(). */
   next: string;
   providers: { github: boolean; google: boolean };
   /** In development, show unconfigured providers as disabled buttons with setup instructions. */
   showSetupHint?: boolean;
+  /** Success message shown above the form (e.g. after a password reset). */
+  notice?: string;
 }) {
   const router = useRouter();
   const [name, setName] = useState("");
@@ -51,7 +58,8 @@ export function AuthForm({
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState<string | null>(null);
-  const safeNext = next.startsWith("/") && !next.startsWith("//") ? next : "/projects";
+  /** Set when the account was created but the address must be confirmed first. */
+  const [confirmEmail, setConfirmEmail] = useState<string | null>(null);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -59,20 +67,30 @@ export function AuthForm({
     setLoading("email");
     const res =
       mode === "signup"
-        ? await authClient.signUp.email({ name: name.trim(), email: email.trim(), password })
+        ? await authClient.signUp.email({ name: name.trim(), email: email.trim(), password, callbackURL: next })
         : await authClient.signIn.email({ email: email.trim(), password });
     if (res.error) {
-      setError(ERRORS[res.error.code ?? ""] ?? res.error.message ?? "Algo deu errado. Tente novamente.");
+      setError(
+        res.error.status === 429
+          ? "Muitas tentativas. Espere um pouco e tente de novo."
+          : ERRORS[res.error.code ?? ""] ?? res.error.message ?? "Algo deu errado. Tente novamente.",
+      );
       setLoading(null);
       return;
     }
-    router.replace(safeNext);
+    // No session yet: the site requires the address to be confirmed.
+    if (mode === "signup" && !res.data?.token) {
+      setConfirmEmail(email.trim());
+      setLoading(null);
+      return;
+    }
+    router.replace(next);
     router.refresh();
   }
 
   async function social(provider: "github" | "google") {
     setLoading(provider);
-    const res = await authClient.signIn.social({ provider, callbackURL: safeNext });
+    const res = await authClient.signIn.social({ provider, callbackURL: next });
     if (res?.error) {
       setError(res.error.message ?? "Não foi possível entrar.");
       setLoading(null);
@@ -81,7 +99,7 @@ export function AuthForm({
 
   const hasSocial = providers.github || providers.google || showSetupHint;
   const missing = [!providers.google && "Google", !providers.github && "GitHub"].filter(Boolean) as string[];
-  const other = mode === "login" ? "/signup" : "/login";
+  const withNext = (path: string) => (next !== "/projects" ? `${path}?next=${encodeURIComponent(next)}` : path);
 
   const socialButton = (provider: "google" | "github", label: string, icon: React.ReactNode) => {
     const configured = providers[provider];
@@ -89,6 +107,7 @@ export function AuthForm({
     return (
       <Button
         type="button"
+        size="lg"
         onClick={() => social(provider)}
         disabled={!!loading || !configured}
         title={configured ? undefined : `Login com ${label} ainda não configurado`}
@@ -98,72 +117,108 @@ export function AuthForm({
     );
   };
 
-  return (
-    <div className="flex min-h-full items-center justify-center bg-zinc-50 px-4 py-12">
-      <div className="w-full max-w-sm">
-        <Link href="/" className="mb-8 flex justify-center">
-          <Logo size={40} />
-        </Link>
-        <div className="rounded-2xl border border-zinc-200 bg-white p-7 shadow-sm">
-          <h1 className="text-xl font-semibold">{mode === "login" ? "Entrar" : "Criar sua conta"}</h1>
-          <p className="mt-1 text-sm text-zinc-500">
-            {mode === "login" ? "Bem-vindo de volta!" : "Leva menos de um minuto."}
-          </p>
-
-          {hasSocial && (
-            <div className="mt-6 grid gap-2">
-              {socialButton("google", "Google", <GoogleIcon />)}
-              {socialButton("github", "GitHub", <GitHubIcon />)}
-              {showSetupHint && missing.length > 0 && (
-                <p className="rounded-lg border border-dashed border-amber-300 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-800">
-                  <b>Só você vê este aviso (modo de desenvolvimento).</b> Para ativar o login com {missing.join(" e ")},
-                  preencha {missing.map((m) => `${m.toUpperCase()}_CLIENT_ID/SECRET`).join(" e ")} no <code>.env</code> e
-                  reinicie o site. O passo a passo está no README.
-                </p>
-              )}
-              <div className="my-2 flex items-center gap-3 text-xs text-zinc-400">
-                <span className="h-px flex-1 bg-zinc-200" /> ou com e-mail <span className="h-px flex-1 bg-zinc-200" />
-              </div>
-            </div>
-          )}
-
-          <form onSubmit={submit} className={hasSocial ? "grid gap-3" : "mt-6 grid gap-3"}>
-            {mode === "signup" && (
-              <label className="grid gap-1.5 text-sm font-medium">
-                Nome
-                <Input value={name} onChange={(e) => setName(e.target.value)} required autoComplete="name" placeholder="Como seus amigos te chamam" />
-              </label>
-            )}
-            <label className="grid gap-1.5 text-sm font-medium">
-              E-mail
-              <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" placeholder="voce@exemplo.com" />
-            </label>
-            <label className="grid gap-1.5 text-sm font-medium">
-              Senha
-              <Input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-                minLength={8}
-                autoComplete={mode === "login" ? "current-password" : "new-password"}
-                placeholder={mode === "signup" ? "Pelo menos 8 caracteres" : ""}
-              />
-            </label>
-            {error && <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
-            <Button type="submit" variant="primary" className="mt-1" disabled={!!loading}>
-              {loading === "email" && <Spinner />}
-              {mode === "login" ? "Entrar" : "Criar conta"}
-            </Button>
-          </form>
-        </div>
-        <p className="mt-6 text-center text-sm text-zinc-500">
-          {mode === "login" ? "Ainda não tem conta? " : "Já tem conta? "}
-          <Link href={`${other}${next !== "/projects" ? `?next=${encodeURIComponent(next)}` : ""}`} className="font-medium text-zinc-900 underline-offset-4 hover:underline">
-            {mode === "login" ? "Criar conta" : "Entrar"}
-          </Link>
+  if (confirmEmail) {
+    return (
+      <AuthShell title="Confirme seu e-mail" headline="Falta só um clique." authorName={name}>
+        <Notice kind="success">
+          <div className="flex gap-3">
+            <MailCheck className="mt-0.5 h-4 w-4 shrink-0" />
+            <p>
+              Enviamos um link para <b className="wrap-anywhere">{confirmEmail}</b>. Abra o link para entrar; ele vale por 24 horas. Não
+              achou? Olhe a caixa de spam.
+            </p>
+          </div>
+        </Notice>
+        <p className="mt-5 text-sm text-zinc-600">
+          Já tinha uma conta com esse e-mail? <TextLink href={withNext("/login")}>Entrar</TextLink>
         </p>
+      </AuthShell>
+    );
+  }
+
+  return (
+    <AuthShell
+      title={mode === "login" ? "Entre na sua conta" : "Crie sua conta"}
+      subtitle={
+        mode === "login" ? (
+          <>
+            Ainda não tem conta? <TextLink href={withNext("/signup")}>Criar conta</TextLink>
+          </>
+        ) : (
+          <>
+            Já tem conta? <TextLink href={withNext("/login")}>Entrar</TextLink>
+          </>
+        )
+      }
+      headline={mode === "login" ? "Seu trabalho está onde você deixou." : "Um documento, escrito a várias mãos."}
+      authorName={name}
+    >
+      <div className="grid gap-5">
+        {notice && <Notice kind="success">{notice}</Notice>}
+
+        {hasSocial && (
+          <div className="grid gap-2.5">
+            {socialButton("google", "Google", <GoogleIcon />)}
+            {socialButton("github", "GitHub", <GitHubIcon />)}
+            {showSetupHint && missing.length > 0 && (
+              <Notice kind="setup">
+                <b>Só você vê este aviso (modo de desenvolvimento).</b> Para ativar o login com {missing.join(" e ")}, preencha{" "}
+                {missing.map((m) => `${m.toUpperCase()}_CLIENT_ID/SECRET`).join(" e ")} no <code>.env</code> e reinicie o site. O
+                passo a passo está no README.
+              </Notice>
+            )}
+            <div className="mt-2.5 flex items-center gap-3 text-xs text-zinc-500">
+              <span className="h-px flex-1 bg-zinc-200" /> ou com e-mail <span className="h-px flex-1 bg-zinc-200" />
+            </div>
+          </div>
+        )}
+
+        <form onSubmit={submit} className="grid gap-4">
+          {mode === "signup" && (
+            <Field
+              label="Nome"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              required
+              maxLength={80}
+              autoComplete="name"
+              placeholder="Como seus amigos te chamam"
+            />
+          )}
+          <Field
+            label="E-mail"
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            required
+            autoComplete="email"
+            placeholder="voce@exemplo.com"
+          />
+          <Field
+            label="Senha"
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+            minLength={8}
+            autoComplete={mode === "login" ? "current-password" : "new-password"}
+            placeholder={mode === "signup" ? "Pelo menos 8 caracteres" : undefined}
+            action={mode === "login" && <TextLink href="/forgot-password">Esqueceu a senha?</TextLink>}
+          />
+          {error && <Notice kind="error">{error}</Notice>}
+          <Button type="submit" variant="primary" size="lg" className="mt-1" disabled={!!loading}>
+            {loading === "email" && <Spinner />}
+            {mode === "login" ? "Entrar" : "Criar conta"}
+          </Button>
+          {mode === "signup" && (
+            <p className="text-xs leading-relaxed text-zinc-500">
+              Ao criar a conta, você concorda com os{" "}
+              <Link href="/termos" className="underline underline-offset-2 hover:text-zinc-900">termos de uso</Link> e a{" "}
+              <Link href="/privacidade" className="underline underline-offset-2 hover:text-zinc-900">política de privacidade</Link>.
+            </p>
+          )}
+        </form>
       </div>
-    </div>
+    </AuthShell>
   );
 }

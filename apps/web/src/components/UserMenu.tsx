@@ -1,6 +1,6 @@
 "use client";
 
-import { LogOut } from "lucide-react";
+import { LogOut, Settings } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { authClient } from "@/lib/auth-client";
 import { colorForUser } from "@texcollab/shared";
@@ -17,13 +17,16 @@ export function UserMenu({ user }: { user: { id: string; name: string; email: st
         </button>
       )}
     >
-      {() => (
+      {(close) => (
         <>
           <div className="px-2.5 py-2">
             <div className="truncate text-sm font-medium">{user.name}</div>
             <div className="truncate text-xs text-zinc-500">{user.email}</div>
           </div>
           <div className="my-1 h-px bg-zinc-100" />
+          <MenuItem icon={<Settings size={14} />} onClick={() => (close(), router.push("/account"))}>
+            Minha conta
+          </MenuItem>
           <MenuItem
             icon={<LogOut size={14} />}
             onClick={async () => {

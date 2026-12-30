@@ -1,12 +1,13 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { cache } from "react";
 import { and, eq, getDb, project, projectMember } from "@texcollab/db";
 import { ProjectEditor } from "@/components/editor/ProjectEditor";
-import { requireUser } from "@/lib/session";
+import { getSession, requireUser } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
-async function load(projectId: string, userId: string) {
+const load = cache(async (projectId: string, userId: string) => {
   const rows = await getDb()
     .select({ name: project.name, role: projectMember.role })
     .from(projectMember)
@@ -14,12 +15,14 @@ async function load(projectId: string, userId: string) {
     .where(and(eq(projectMember.projectId, projectId), eq(projectMember.userId, userId)))
     .limit(1);
   return rows[0] ?? null;
-}
+});
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
-  const rows = await getDb().select({ name: project.name }).from(project).where(eq(project.id, id)).limit(1);
-  return { title: rows[0]?.name ?? "Projeto" };
+  // Only members may see the name: this also runs for visitors who are about to be redirected to the login page.
+  const session = await getSession();
+  const data = session && (await load(id, session.user.id));
+  return { title: data?.name ?? "Projeto", robots: { index: false, follow: false } };
 }
 
 export default async function ProjectPage({ params }: { params: Promise<{ id: string }> }) {

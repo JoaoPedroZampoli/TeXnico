@@ -1,8 +1,10 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { acceptInvite } from "@/lib/actions";
 import { Logo } from "@/components/ui";
 
+export const metadata: Metadata = { title: "Convite", robots: { index: false, follow: false } };
 export const dynamic = "force-dynamic";
 
 export default async function InvitePage({ params }: { params: Promise<{ token: string }> }) {

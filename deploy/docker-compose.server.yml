@@ -10,6 +10,11 @@ services:
       dockerfile: Dockerfile
     restart: unless-stopped
     env_file: server.env
+    # Compilations run documents written by other people: cap what they can use, and never gain privileges.
+    mem_limit: ${SERVER_MEMORY:-3g}
+    pids_limit: 512
+    security_opt:
+      - no-new-privileges:true
     expose:
       - "4000"
 

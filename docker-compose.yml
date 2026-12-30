@@ -26,7 +26,14 @@ services:
     environment:
       DATABASE_URL: postgres://texcollab:${POSTGRES_PASSWORD:-texcollab}@db:5432/texcollab
       REALTIME_SECRET: ${REALTIME_SECRET:?defina REALTIME_SECRET no .env}
+      DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:?defina DATA_ENCRYPTION_KEY no .env}
+      DATA_ENCRYPTION_KEY_PREVIOUS: ${DATA_ENCRYPTION_KEY_PREVIOUS:-}
       WEB_ORIGIN: ${PUBLIC_WEB_URL:-http://localhost:3000}
+    # Compilations run documents written by other people: cap what they can use, and never gain privileges.
+    mem_limit: ${SERVER_MEMORY:-3g}
+    pids_limit: 512
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "4000:4000"
 
@@ -44,6 +51,11 @@ services:
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?defina BETTER_AUTH_SECRET no .env}
       BETTER_AUTH_URL: ${PUBLIC_WEB_URL:-http://localhost:3000}
       REALTIME_SECRET: ${REALTIME_SECRET}
+      # The web container reaches the realtime server through the Docker network.
+      REALTIME_INTERNAL_URL: http://server:4000
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      EMAIL_FROM: ${EMAIL_FROM:-}
+      CONTACT_EMAIL: ${CONTACT_EMAIL:-}
       GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
       GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}

@@ -9,6 +9,7 @@
     "prebuild": "node scripts/copy-pdf-worker.mjs",
     "build": "next build",
     "start": "next start",
+    "test": "tsx --test src/lib/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -39,9 +40,11 @@
     "yjs": "^13.6.33"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4",
     "@tailwindcss/postcss": "^4.3.4",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
-    "tailwindcss": "^4.3.4"
+    "tailwindcss": "^4.3.4",
+    "tsx": "^4.23.18"
   }
 }

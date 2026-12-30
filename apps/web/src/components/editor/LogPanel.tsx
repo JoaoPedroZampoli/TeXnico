@@ -41,8 +41,8 @@ export function LogPanel({
             {t === "problems" ? `Problemas (${counts.error + counts.warning})` : "Log completo"}
           </button>
         ))}
-        <span className="ml-auto text-xs text-zinc-400">{(result.durationMs / 1000).toFixed(1)}s</span>
-        <button onClick={onClose} className="rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700" aria-label="Fechar logs">
+        <span className="ml-auto text-xs text-zinc-500">{(result.durationMs / 1000).toFixed(1)}s</span>
+        <button onClick={onClose} className="rounded-md p-1 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-700" aria-label="Fechar logs">
           <X size={15} />
         </button>
       </div>

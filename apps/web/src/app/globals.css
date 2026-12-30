@@ -11,6 +11,7 @@
   --color-brand-600: #0f9f6e;
   --color-brand-700: #047857;
   --color-brand-800: #065f46;
+  --color-brand-900: #064e3b;
 }
 
 html, body { height: 100%; }
@@ -49,6 +50,15 @@ body { @apply bg-zinc-50 text-zinc-900 antialiased; }
     linear-gradient(to bottom, rgb(24 24 27 / 0.06) 1px, transparent 1px);
   background-size: 44px 44px;
   mask-image: radial-gradient(ellipse 70% 60% at 50% 0%, #000 40%, transparent 100%);
+}
+/* Sign-in pages: cutting mat behind the sheet of paper */
+.auth-mat {
+  background-image:
+    linear-gradient(to right, rgb(255 255 255 / 0.09) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(255 255 255 / 0.09) 1px, transparent 1px),
+    linear-gradient(to right, rgb(255 255 255 / 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(255 255 255 / 0.04) 1px, transparent 1px);
+  background-size: 100px 100px, 100px 100px, 20px 20px, 20px 20px;
 }
 @keyframes marquee { from { transform: translateX(0); } to { transform: translateX(-50%); } }
 .marquee { animation: marquee 40s linear infinite; }

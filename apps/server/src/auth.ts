@@ -19,7 +19,18 @@ export async function verifyToken(token: string | undefined | null): Promise<Tok
   try {
     const { payload } = await jwtVerify(token, env.realtimeSecret, { audience: "texcollab-realtime" });
     if (typeof payload.sub !== "string") throw new Error("sub");
-    return { userId: payload.sub, name: String(payload.name ?? "") };
+    return { userId: payload.sub, name: String(payload.name ?? "").slice(0, 80) };
+  } catch {
+    throw new HttpError(401, "Token inválido ou expirado");
+  }
+}
+
+/** Verifies a server-to-server token from the web app (audience "texcollab-internal"), scoped to one project. */
+export async function verifyInternalToken(token: string | undefined | null, projectId: string): Promise<void> {
+  if (!token) throw new HttpError(401, "Token ausente");
+  try {
+    const { payload } = await jwtVerify(token, env.realtimeSecret, { audience: "texcollab-internal" });
+    if (payload.project !== projectId) throw new Error("project");
   } catch {
     throw new HttpError(401, "Token inválido ou expirado");
   }

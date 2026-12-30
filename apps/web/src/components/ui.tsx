@@ -1,5 +1,6 @@
 "use client";
 
+import { avatarUrl } from "@texcollab/shared";
 import { X } from "lucide-react";
 import { forwardRef, useEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode } from "react";
 
@@ -15,16 +16,17 @@ const VARIANTS: Record<Variant, string> = {
 
 export const Button = forwardRef<
   HTMLButtonElement,
-  ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: "sm" | "md" | "icon" }
+  ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: "sm" | "md" | "lg" | "icon" }
 >(function Button({ variant = "secondary", size = "md", className, ...props }, ref) {
   return (
     <button
       ref={ref}
       {...props}
       className={cn(
-        "inline-flex items-center justify-center gap-1.5 rounded-lg font-medium transition-colors disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500",
+        "inline-flex items-center justify-center gap-1.5 font-medium transition-colors disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-500",
         size === "sm" && "h-8 px-2.5 text-[13px]",
         size === "md" && "h-9 px-3.5 text-sm",
+        size === "lg" ? "h-11 rounded-xl px-4 text-[15px]" : "rounded-lg",
         size === "icon" && "h-8 w-8 text-sm",
         VARIANTS[variant],
         className,
@@ -42,7 +44,7 @@ export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputE
       ref={ref}
       {...props}
       className={cn(
-        "h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-sm outline-none transition placeholder:text-zinc-400 focus:border-zinc-400 focus:ring-4 focus:ring-zinc-100",
+        "h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-sm outline-none transition placeholder:text-zinc-500 focus:border-zinc-400 focus:ring-4 focus:ring-zinc-100",
         className,
       )}
     />
@@ -79,7 +81,7 @@ export function Modal({
       >
         <div className="flex items-center justify-between border-b border-zinc-100 px-5 py-3.5">
           <h2 className="text-[15px] font-semibold">{title}</h2>
-          <button onClick={onClose} className="rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700" aria-label="Fechar">
+          <button onClick={onClose} className="rounded-md p-1 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-700" aria-label="Fechar">
             <X size={16} />
           </button>
         </div>
@@ -120,7 +122,7 @@ export function Avatar({ name, image, color, size = 28, ring }: { name: string; 
       className={cn("inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full font-semibold text-white select-none", ring && "ring-2 ring-white")}
       style={{ width: size, height: size, fontSize: size * 0.4, background: color ?? "#71717a" }}
     >
-      {image ? <img src={image} alt="" className="h-full w-full object-cover" referrerPolicy="no-referrer" /> : initials}
+      {avatarUrl(image) ? <img src={avatarUrl(image)!} alt="" className="h-full w-full object-cover" referrerPolicy="no-referrer" /> : initials}
     </span>
   );
 }
@@ -177,20 +179,20 @@ export function MenuItem({ icon, children, danger, ...props }: ButtonHTMLAttribu
         danger ? "text-red-600 hover:bg-red-50" : "text-zinc-700 hover:bg-zinc-100",
       )}
     >
-      {icon && <span className="text-zinc-400">{icon}</span>}
+      {icon && <span className="text-zinc-500">{icon}</span>}
       {children}
     </button>
   );
 }
 
+/** Same drawing as app/icon.svg (the browser tab icon). */
 export function Logo({ size = 28 }: { size?: number }) {
   return (
-    <span
-      className="inline-flex items-center justify-center rounded-lg bg-zinc-900 font-serif font-semibold text-white"
-      style={{ width: size, height: size, fontSize: size * 0.42 }}
-    >
-      T<span style={{ fontSize: size * 0.32, marginTop: size * 0.18, marginLeft: -size * 0.04 }}>E</span>X
-    </span>
+    <svg viewBox="0 0 64 64" width={size} height={size} className="shrink-0" aria-hidden>
+      <rect width="64" height="64" rx="14" className="fill-zinc-900" />
+      <path fill="#fff" d="M10 14h34v11.5h-3c-.6-4.6-2.2-6.5-6.7-6.5H31.5v24.5c0 2.700 1 3.500 5 3.800V50h-19v-2.700c4-.3 5-1.100 5-3.800V19h-2.800c-4.500 0-6.100 1.900-6.700 6.500h-3z" />
+      <rect x="49" y="14" width="5" height="36" rx="1" className="fill-brand-500" />
+    </svg>
   );
 }
 

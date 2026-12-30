@@ -3,7 +3,7 @@ import { desc, eq, getDb, project, projectMember, user } from "@texcollab/db";
 import { ProjectsDashboard } from "@/components/projects/ProjectsDashboard";
 import { requireUser } from "@/lib/session";
 
-export const metadata: Metadata = { title: "Projetos" };
+export const metadata: Metadata = { title: "Projetos", robots: { index: false, follow: false } };
 export const dynamic = "force-dynamic";
 
 export default async function ProjectsPage() {

@@ -1,13 +1,12 @@
 import Link from "next/link";
+import { StatusScreen } from "@/components/StatusScreen";
 
 export default function NotFound() {
   return (
-    <div className="flex min-h-full flex-col items-center justify-center gap-3 p-6 text-center">
-      <h1 className="text-xl font-semibold">Página não encontrada</h1>
-      <p className="text-sm text-zinc-600">O projeto não existe ou você não tem acesso a ele.</p>
-      <Link href="/projects" className="mt-2 rounded-lg bg-zinc-900 px-4 py-2 text-sm text-white">
+    <StatusScreen title="Página não encontrada" text="O endereço está errado, a página não existe mais ou você não tem acesso a ela.">
+      <Link href="/projects" className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-800">
         Ir para meus projetos
       </Link>
-    </div>
+    </StatusScreen>
   );
 }

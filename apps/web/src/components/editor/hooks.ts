@@ -1,11 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import * as Y from "yjs";
 import { HocuspocusProvider } from "@hocuspocus/provider";
 import {
   colorForUser,
   getChat,
+  getComments,
+  readThreads,
+  type CommentThread,
   getFiles,
   getSettingsMap,
   listFiles,
@@ -30,21 +33,56 @@ export interface Me {
   image: string | null;
 }
 
-export function useCollab(projectId: string, me: Me) {
+export type Role = "owner" | "editor" | "viewer";
+
+/**
+ * Connects to the project's collaborative document. `role` starts with the value the page loaded with and
+ * follows changes pushed by the server (the owner changed it, or ownership was transferred); losing access
+ * entirely turns `status` into "denied".
+ */
+export function useCollab(projectId: string, me: Me, initialRole: Role) {
   const [collab, setCollab] = useState<Collab | null>(null);
   const [status, setStatus] = useState<ConnectionStatus>("connecting");
   const [synced, setSynced] = useState(false);
+  const [role, setRole] = useState<Role>(initialRole);
+  const roleRef = useRef(initialRole);
+  // Bumped to rebuild the connection from a clean document.
+  const [generation, setGeneration] = useState(0);
 
   useEffect(() => {
     const doc = new Y.Doc();
+    let denied = false;
+    const deny = () => {
+      denied = true;
+      setStatus("denied");
+    };
     const provider = new HocuspocusProvider({
       url: REALTIME_WS_URL,
       name: projectId,
       document: doc,
       token: getRealtimeToken,
-      onStatus: ({ status }) => setStatus(status as ConnectionStatus),
+      onStatus: ({ status }) => !denied && setStatus(status as ConnectionStatus),
       onSynced: ({ state }) => state && setSynced(true),
-      onAuthenticationFailed: () => setStatus("denied"),
+      onAuthenticationFailed: deny,
+      onStateless: ({ payload }) => {
+        let msg: { type?: string; role?: Role | null };
+        try {
+          msg = JSON.parse(payload);
+        } catch {
+          return;
+        }
+        if (msg.type !== "access") return;
+        if (msg.role) {
+          // Edits made just before a downgrade were rejected by the server but stay in the local document,
+          // and later edits would depend on them. Start over from the server's copy.
+          if (msg.role === "viewer" && roleRef.current !== "viewer") setGeneration((g) => g + 1);
+          roleRef.current = msg.role;
+          setRole(msg.role);
+        } else {
+          deny();
+          provider.disconnect();
+        }
+      },
     });
     const { color, colorLight } = colorForUser(me.id);
     provider.awareness?.setLocalStateField("user", { id: me.id, name: me.name, image: me.image, color, colorLight });
@@ -55,9 +93,9 @@ export function useCollab(projectId: string, me: Me) {
       setCollab(null);
       setSynced(false);
     };
-  }, [projectId, me.id, me.name, me.image]);
+  }, [projectId, me.id, me.name, me.image, generation]);
 
-  return { collab, status, synced };
+  return { collab, status, synced, role };
 }
 
 /** Subscribes to a Yjs type and recomputes a derived value on every change. */
@@ -87,6 +125,9 @@ export const useSettings = (doc: Y.Doc | null): ProjectSettings =>
 
 export const useChat = (doc: Y.Doc | null): ChatMessage[] =>
   useYValue(doc ? getChat(doc) : null, () => (doc ? getChat(doc).toArray() : []));
+
+export const useComments = (doc: Y.Doc | null): CommentThread[] =>
+  useYValue(doc ? getComments(doc) : null, () => (doc ? readThreads(doc) : []), true);
 
 export interface PresenceUser {
   clientId: number;

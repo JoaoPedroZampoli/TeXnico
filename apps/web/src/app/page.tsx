@@ -1,10 +1,14 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ArrowRight, Check, Link2, MessageSquare, MousePointerClick, Sparkles, Users, Zap } from "lucide-react";
 import { HeroDemo } from "@/components/landing/HeroDemo";
 import { Logo } from "@/components/ui";
+import { socialProviders } from "@/lib/auth";
 import { APP_NAME } from "@/lib/config";
 import { getSession } from "@/lib/session";
+
+export const metadata: Metadata = { alternates: { canonical: "/" } };
 
 const ENGINES = [
   "pdfLaTeX", "XeLaTeX", "LuaLaTeX", "BibTeX", "Biber", "TikZ", "PGFPlots", "abnTeX2", "Beamer",
@@ -46,6 +50,13 @@ function CardTitle({ icon: Icon, title, text }: { icon: typeof Users; title: str
 export default async function Home() {
   if (await getSession()) redirect("/projects");
 
+  // Only promise the sign-in options that are configured.
+  const signIn = new Intl.ListFormat("pt-BR", { type: "disjunction" }).format([
+    ...(socialProviders.google ? ["Google"] : []),
+    ...(socialProviders.github ? ["GitHub"] : []),
+    "e-mail",
+  ]);
+
   return (
     <div className="min-h-full overflow-x-hidden bg-white">
       {/* ---------- nav ---------- */}
@@ -86,7 +97,7 @@ export default async function Home() {
               </span>
               Colaboração em tempo real · TeX Live completo
             </span>
-            <h1 className="fade-up mt-7 font-display text-[3.2rem] leading-[1.02] tracking-tight text-balance sm:text-7xl md:text-[5.5rem]" style={{ animationDelay: "80ms" }}>
+            <h1 className="fade-up mt-7 font-display text-[2.75rem] leading-[1.05] tracking-tight text-balance sm:text-6xl md:text-[5rem]" style={{ animationDelay: "80ms" }}>
               Escreva LaTeX <em className="text-brand-700">junto</em>
               <br className="hidden sm:block" /> com seus amigos.
             </h1>
@@ -106,8 +117,8 @@ export default async function Home() {
                 Já tenho conta
               </Link>
             </div>
-            <p className="fade-up mt-5 text-xs text-zinc-400" style={{ animationDelay: "300ms" }}>
-              Grátis · Entre com Google, GitHub ou e-mail
+            <p className="fade-up mt-5 text-xs text-zinc-500" style={{ animationDelay: "300ms" }}>
+              Grátis · Entre com {signIn}
             </p>
           </div>
 
@@ -118,7 +129,7 @@ export default async function Home() {
 
         {/* ---------- marquee ---------- */}
         <section className="border-y border-zinc-100 bg-zinc-50/60 py-6">
-          <p className="mb-4 text-center text-xs font-medium tracking-wide text-zinc-400">TUDO O QUE VOCÊ JÁ USA NO LATEX, FUNCIONANDO DE PRIMEIRA</p>
+          <p className="mb-4 text-center text-xs font-medium tracking-wide text-zinc-500">TUDO O QUE VOCÊ JÁ USA NO LATEX, FUNCIONANDO DE PRIMEIRA</p>
           <div className="relative overflow-hidden [mask-image:linear-gradient(to_right,transparent,#000_10%,#000_90%,transparent)]">
             <div className="marquee flex w-max gap-3">
               {[...ENGINES, ...ENGINES].map((e, i) => (
@@ -139,20 +150,20 @@ export default async function Home() {
                 <div>
                   \section{"{"}Metodologia{"}"}
                   <span className="relative ml-0.5 inline-block h-4 w-[2px] translate-y-0.5 bg-violet-600">
-                    <span className="absolute -top-4 left-0 rounded bg-violet-600 px-1 font-sans text-[9px] font-semibold text-white">Ana</span>
+                    <span className="absolute -top-3.5 left-0 rounded bg-violet-600 px-1 py-0.5 leading-none font-sans text-[9px] font-semibold text-white">Ana</span>
                   </span>
                 </div>
                 <div className="text-zinc-500">
                   Coletamos os dados em
                   <span className="relative mx-0.5 inline-block h-4 w-[2px] translate-y-0.5 bg-orange-600">
-                    <span className="absolute -top-4 left-0 rounded bg-orange-600 px-1 font-sans text-[9px] font-semibold text-white">Bruno</span>
+                    <span className="absolute -top-3.5 left-0 rounded bg-orange-600 px-1 py-0.5 leading-none font-sans text-[9px] font-semibold text-white">Bruno</span>
                   </span>
                   três etapas…
                 </div>
                 <div className="text-zinc-500">
                   <span className="bg-sky-100">Os resultados indicam que</span>
                   <span className="relative ml-0.5 inline-block h-4 w-[2px] translate-y-0.5 bg-sky-600">
-                    <span className="absolute -top-4 left-0 rounded bg-sky-600 px-1 font-sans text-[9px] font-semibold text-white">Carla</span>
+                    <span className="absolute -top-3.5 left-0 rounded bg-sky-600 px-1 py-0.5 leading-none font-sans text-[9px] font-semibold text-white">Carla</span>
                   </span>
                 </div>
               </div>
@@ -257,7 +268,10 @@ export default async function Home() {
           <span className="flex items-center gap-2">
             <Logo size={22} /> {APP_NAME}
           </span>
-          <span>Feito para escrever junto.</span>
+          <span className="flex gap-5">
+            <Link href="/privacidade" className="hover:text-zinc-900">Privacidade</Link>
+            <Link href="/termos" className="hover:text-zinc-900">Termos de uso</Link>
+          </span>
         </div>
       </footer>
     </div>

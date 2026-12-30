@@ -6,10 +6,11 @@
     "packages/*"
   ],
   "scripts": {
-    "dev": "npm run dev --workspace=@texcollab/server & npm run dev --workspace=@texcollab/web",
+    "dev": "node scripts/dev.mjs",
     "build": "npm run build --workspace=@texcollab/web",
     "db:generate": "npm run generate --workspace=@texcollab/db",
     "db:migrate": "npm run migrate --workspace=@texcollab/db",
+    "test": "npm run test --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present"
   },
   "engines": {

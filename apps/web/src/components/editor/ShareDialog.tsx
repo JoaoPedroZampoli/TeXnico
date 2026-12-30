@@ -81,7 +81,7 @@ export function ShareDialog({ projectId, projectName, meId, open, onClose }: { p
   return (
     <Modal open={open} onClose={onClose} title={`Compartilhar “${projectName}”`} width="max-w-xl">
       {!info ? (
-        <div className="flex justify-center py-10 text-zinc-400">
+        <div className="flex justify-center py-10 text-zinc-500">
           <Spinner size={20} />
         </div>
       ) : (
@@ -125,7 +125,7 @@ export function ShareDialog({ projectId, projectName, meId, open, onClose }: { p
                 </div>
               </div>
               {info.links.length === 0 ? (
-                <p className="text-xs text-zinc-500">Qualquer pessoa com um link pode entrar no projeto depois de fazer login. Você pode revogar a qualquer momento.</p>
+                <p className="text-xs text-zinc-500">Qualquer pessoa com um link pode entrar no projeto depois de fazer login. O link vale até o dono do projeto revogá-lo.</p>
               ) : (
                 <ul className="grid gap-1.5">
                   {info.links.map((l) => (
@@ -136,9 +136,11 @@ export function ShareDialog({ projectId, projectName, meId, open, onClose }: { p
                         {copied === l.token ? <Check size={14} className="text-brand-600" /> : <Copy size={14} />}
                         {copied === l.token ? "Copiado" : "Copiar"}
                       </Button>
-                      <Button size="icon" variant="ghost" onClick={() => act(revokeInviteLink(projectId, l.id))} title="Revogar link" aria-label="Revogar link">
-                        <Trash2 size={14} />
-                      </Button>
+                      {isOwner && (
+                        <Button size="icon" variant="ghost" onClick={() => act(revokeInviteLink(projectId, l.id))} title="Revogar link" aria-label="Revogar link">
+                          <Trash2 size={14} />
+                        </Button>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -154,7 +156,7 @@ export function ShareDialog({ projectId, projectName, meId, open, onClose }: { p
                   <Avatar name={m.name} image={m.image} color={colorForUser(m.userId).color} size={30} />
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-sm font-medium">
-                      {m.name} {m.userId === meId && <span className="font-normal text-zinc-400">(você)</span>}
+                      {m.name} {m.userId === meId && <span className="font-normal text-zinc-500">(você)</span>}
                     </div>
                     <div className="truncate text-xs text-zinc-500">{m.email}</div>
                   </div>
@@ -190,7 +192,7 @@ export function ShareDialog({ projectId, projectName, meId, open, onClose }: { p
                         title="Remover"
                         aria-label={`Remover ${m.name}`}
                         onClick={async () => {
-                          if (await confirm({ title: "Remover pessoa", body: <>Remover o acesso de {m.name}?</>, danger: true, confirmLabel: "Remover" }))
+                          if (await confirm({ title: "Remover pessoa", body: <>Remover o acesso de {m.name}? Os links de convite atuais deixam de valer.</>, danger: true, confirmLabel: "Remover" }))
                             act(removeMember(projectId, m.userId));
                         }}
                       >
