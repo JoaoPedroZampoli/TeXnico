@@ -29,6 +29,7 @@ const { createApp } = await import("./http");
 const { loadProjectState, storeProjectState } = await import("./vault");
 const { sweepWorkspaces } = await import("./compile");
 const { unloadHooks } = await import("./unload");
+const { saveVersion } = await import("./versions");
 
 const hocuspocus = new Hocuspocus({
   quiet: true,
@@ -159,6 +160,8 @@ test("o dono libera espaço excluindo versões antigas, sem perder o que ainda e
   await db.insert(projectMember).values({ projectId: "p2", userId: "caio", role: "editor" });
   assert.equal((await remove("caio", ids[0])).status, 403);
   assert.equal((await remove("bia", "nao-existe")).status, 404);
+  // As stored by a real PostgreSQL, with microseconds.
+  for (const [i, id] of ids.entries()) await pg.query("update project_version set created_at = now() - interval '1 hour' + $1 * interval '1 millisecond' + interval '456 microseconds' where id = $2", [i, id]);
   const one = await remove("bia", ids[1]);
   assert.deepEqual([one.status, one.deleted], [200, 1]);
   assert.ok(one.freed < 100, "v1 ainda guarda os arquivos grandes");
@@ -173,6 +176,17 @@ test("o dono libera espaço excluindo versões antigas, sem perder o que ainda e
   await remove("bia", ids[2]);
   const again = await save("");
   assert.ok((await db.select().from(projectVersion).where(eq(projectVersion.id, again))).length);
+
+  // A deleted version does not come back by itself, but later changes are saved as usual.
+  const count = async () => (await db.select().from(projectVersion).where(eq(projectVersion.projectId, "p2"))).length;
+  await remove("bia", again);
+  const conn = await hocuspocus.openDirectConnection("p2", {});
+  assert.equal(await saveVersion("p2", conn.document!, { kind: "auto", final: true }), null);
+  assert.equal(await count(), 0);
+  await upload("bia", "p2", "nota.tex", Buffer.from("mudou"));
+  assert.ok(await saveVersion("p2", conn.document!, { kind: "auto", final: true }));
+  assert.equal(await count(), 1);
+  await conn.disconnect();
 });
 
 test("reenviar um .tex mantém os comentários presos ao trecho", async () => {

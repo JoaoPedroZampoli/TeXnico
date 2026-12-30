@@ -1,19 +1,19 @@
 "use client";
 
 import { REALTIME_URL } from "@/lib/config";
+import { SignedOutError } from "./connection";
 
 let cached: { token: string; expiresAt: number } | null = null;
 let inflight: Promise<string> | null = null;
-let identity = "";
+let owner = { id: "", name: "" };
 
 /**
  * The token carries the person's id and name, and this module outlives them: people sign out, sign in with another
  * account and change their name without reloading the page. Call it before connecting.
  */
 export function setTokenOwner(me: { id: string; name: string }) {
-  const next = JSON.stringify([me.id, me.name]);
-  if (next === identity) return;
-  identity = next;
+  if (me.id === owner.id && me.name === owner.name) return;
+  owner = { id: me.id, name: me.name };
   cached = null;
   inflight = null;
 }
@@ -24,12 +24,12 @@ export function getRealtimeToken(): Promise<string> {
   if (inflight) return inflight;
   const request = fetch("/api/realtime-token", { cache: "no-store" })
     .then(async (r) => {
-      if (r.status === 401) {
-        window.location.href = `/login?next=${encodeURIComponent(location.pathname)}`;
-        throw new Error("Sessão expirada");
-      }
+      // The page decides what to do: leaving now would lose what was typed and not sent yet.
+      if (r.status === 401) throw new SignedOutError();
       if (!r.ok) throw new Error("Não foi possível obter o token");
-      const fresh: { token: string; expiresAt: number } = await r.json();
+      const fresh: { token: string; expiresAt: number; userId: string } = await r.json();
+      // Somebody signed in with another account in another tab.
+      if (inflight === request && fresh.userId !== owner.id) throw new SignedOutError();
       // Asked for before the person changed: not to be reused.
       if (inflight === request) cached = fresh;
       return fresh.token;

@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
+import { SignedOutError } from "../components/editor/connection";
 import { forgetRealtimeToken, getRealtimeToken, setTokenOwner } from "../components/editor/realtime";
 import { safeNext } from "./safe-next";
 
 /** Requests waiting for an answer, as if the site were slow. */
-let pending: ((name: string) => void)[] = [];
+let pending: ((name: string, userId?: string) => void)[] = [];
 let count = 0;
 globalThis.fetch = (() => {
   count++;
-  return new Promise((resolve) => pending.push((name) => resolve(Response.json({ token: name, expiresAt: Date.now() + 3600_000 }))));
+  return new Promise((resolve) => pending.push((name, userId = name.split(" ")[0]) => resolve(name ? Response.json({ token: name, userId, expiresAt: Date.now() + 3600_000 }) : new Response(null, { status: 401 }))));
 }) as typeof fetch;
 const ask = (answer: string) => {
   const token = getRealtimeToken();
@@ -45,6 +46,14 @@ test("um pedido feito antes de trocar de conta não vale para a conta nova", asy
   pending[1]("bia");
   assert.deepEqual([await mine, await same, await getRealtimeToken()], ["bia", "bia", "bia"]);
   assert.equal(count, 2);
+});
+
+test("sem ninguém conectado, ou com outra conta, a página fica sabendo em vez de sair do lugar", async () => {
+  setTokenOwner({ id: "ana", name: "Ana" });
+  forgetRealtimeToken();
+  await assert.rejects(ask(""), SignedOutError);
+  await assert.rejects(ask("bia"), SignedOutError);
+  assert.equal(await ask("ana"), "ana");
 });
 
 test("depois de entrar, só volta para páginas do próprio site", () => {

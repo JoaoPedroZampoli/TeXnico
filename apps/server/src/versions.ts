@@ -18,6 +18,8 @@ interface Tracker {
   /** When the last version was saved (ms). */
   lastAt: number;
   lastHash: string | null;
+  /** Content whose version was deleted by the owner: it must not come back by itself. */
+  dismissedHash: string | null;
   /** Users who changed the project since the last version. */
   authors: Set<string>;
 }
@@ -33,7 +35,7 @@ function tracker(projectId: string): Promise<Tracker> {
       .where(eq(projectVersion.projectId, projectId))
       .orderBy(desc(projectVersion.createdAt))
       .limit(1)
-      .then((rows) => ({ lastAt: rows[0]?.createdAt.getTime() ?? 0, lastHash: rows[0]?.hash ?? null, authors: new Set<string>() }));
+      .then((rows) => ({ lastAt: rows[0]?.createdAt.getTime() ?? 0, lastHash: rows[0]?.hash ?? null, dismissedHash: null, authors: new Set<string>() }));
     t.catch(() => trackers.delete(projectId));
     trackers.set(projectId, t);
   }
@@ -95,6 +97,7 @@ export function saveVersion(
     const snap = takeSnapshot(doc);
     const key = snapshotKey(snap);
     const hash = vault.contentHash(createHash("sha1").update(key).digest("hex"));
+    if (opts.kind === "auto" && hash === t.dismissedHash) return null;
     // Nothing changed: reuse the last version, unless someone is explicitly naming this point in time.
     if (hash === t.lastHash && (opts.kind !== "manual" || !opts.label)) {
       if (opts.kind !== "auto") {
@@ -125,6 +128,7 @@ export function saveVersion(
     });
     t.lastAt = now;
     t.lastHash = hash;
+    t.dismissedHash = null;
     t.authors.clear();
     await prune(projectId);
     return id;
@@ -198,12 +202,10 @@ export async function setVersionLabel(projectId: string, versionId: string, labe
 export function deleteVersions(projectId: string, versionId: string, older: boolean): Promise<number> {
   return serialized(projectId, async () => {
     const inProject = eq(projectVersion.projectId, projectId);
-    const [target] = await getDb()
-      .select({ createdAt: projectVersion.createdAt })
-      .from(projectVersion)
-      .where(and(inProject, eq(projectVersion.id, versionId)));
-    if (!target) return 0;
-    const which = older ? lte(projectVersion.createdAt, target.createdAt) : eq(projectVersion.id, versionId);
+    const t = await tracker(projectId);
+    // Compared inside the database, which stores microseconds; a JavaScript date would be earlier than the version itself.
+    const target = getDb().select({ at: projectVersion.createdAt }).from(projectVersion).where(and(inProject, eq(projectVersion.id, versionId)));
+    const which = older ? lte(projectVersion.createdAt, sql`(${target})`) : eq(projectVersion.id, versionId);
     const gone = await getDb().delete(projectVersion).where(and(inProject, which)).returning({ id: projectVersion.id });
     // "Nothing changed since the last version" must now refer to the last one that still exists.
     const [last] = await getDb()
@@ -212,7 +214,10 @@ export function deleteVersions(projectId: string, versionId: string, older: bool
       .where(inProject)
       .orderBy(desc(projectVersion.createdAt))
       .limit(1);
-    (await tracker(projectId)).lastHash = last?.hash ?? null;
+    if (last?.hash !== t.lastHash) {
+      t.dismissedHash = t.lastHash;
+      t.lastHash = last?.hash ?? null;
+    }
     return gone.length;
   });
 }

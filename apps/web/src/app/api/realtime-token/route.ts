@@ -20,5 +20,5 @@ export async function GET() {
     .setIssuedAt()
     .setExpirationTime(expiresAt)
     .sign(new TextEncoder().encode(secret));
-  return Response.json({ token, expiresAt: expiresAt * 1000 }, { headers: { "Cache-Control": "no-store" } });
+  return Response.json({ token, expiresAt: expiresAt * 1000, userId: session.user.id }, { headers: { "Cache-Control": "no-store" } });
 }

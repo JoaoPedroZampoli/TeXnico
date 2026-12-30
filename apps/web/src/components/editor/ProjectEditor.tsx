@@ -150,6 +150,18 @@ export function ProjectEditor({ projectId, projectName, role: initialRole, me }:
     );
   }, [role, showToast]);
 
+  // Signed out: when the person comes back to this tab, they may have signed in from another one.
+  useEffect(() => {
+    if (status !== "signed-out" || !collab) return;
+    const back = () => document.visibilityState === "visible" && collab.reconnect();
+    window.addEventListener("focus", back);
+    document.addEventListener("visibilitychange", back);
+    return () => {
+      window.removeEventListener("focus", back);
+      document.removeEventListener("visibilitychange", back);
+    };
+  }, [status, collab]);
+
   /* ---------- open the main (or last) file once synced ---------- */
   useEffect(() => {
     if (!synced || !doc || activeFileId) return;
@@ -439,18 +451,28 @@ export function ProjectEditor({ projectId, projectName, role: initialRole, me }:
   }
 
   if (status === "signed-out") {
+    const unsent = !!collab?.hasUnsent();
     return (
       <div className="flex h-dvh flex-col items-center justify-center gap-3 p-6 text-center">
         <AlertCircle className="text-amber-500" />
         <h1 className="text-lg font-semibold">Sua sessão terminou</h1>
-        <p className="max-w-sm text-sm text-zinc-600">Você saiu da conta ou a senha foi trocada em outro dispositivo. Entre de novo para continuar.</p>
+        <p className="max-w-sm text-sm text-zinc-600">Você saiu da conta, ou a senha foi trocada em outro dispositivo. Entre de novo para continuar.</p>
+        {unsent && (
+          <p className="max-w-sm rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
+            <b>Não feche esta aba:</b> o que você escreveu por último ainda não foi enviado. Entre na aba que vai se abrir e volte para cá; o envio
+            continua sozinho.
+          </p>
+        )}
         <Button
           variant="primary"
           className="mt-2"
           onClick={async () => {
+            // Opened before anything else, or the browser would block it.
+            const tab = unsent ? window.open("", "_blank") : window;
             // Clears the cookies of the old login; otherwise the site could still take it as valid for a few minutes.
             await authClient.signOut().catch(() => {});
-            window.location.href = `/login?next=${encodeURIComponent(`/project/${projectId}`)}`;
+            if (tab) tab.location.href = `/login?next=${encodeURIComponent(`/project/${projectId}`)}`;
+            else showToast("O navegador bloqueou a nova aba. Abra o site em outra aba, entre e volte para cá.", true);
           }}
         >
           Entrar de novo

@@ -11,7 +11,7 @@ import { migrate } from "drizzle-orm/pglite/migrator";
 import { SignJWT } from "jose";
 import * as Y from "yjs";
 // The browser side of the same protocol.
-import { connectProject, waitUntilReceived } from "../../web/src/components/editor/connection";
+import { connectProject, SignedOutError, waitUntilReceived } from "../../web/src/components/editor/connection";
 
 const secret = randomBytes(32).toString("base64");
 Object.assign(process.env, { DATABASE_URL: "postgres://unused@127.0.0.1:1/unused", REALTIME_SECRET: secret, DATA_ENCRYPTION_KEY: randomBytes(32).toString("base64") });
@@ -40,15 +40,15 @@ const login = (id: string) => db.insert(session).values({ id, token: id, userId:
 function connect(getToken: () => Promise<string> = () => token()) {
   const seen = { status: "", synced: false, roles: [] as string[], forgotten: 0 };
   const doc = new Y.Doc();
-  const provider = connectProject({
+  const connection = connectProject({
     url: server.webSocketURL, projectId: "p", doc, getToken, retryMs: 20,
     forgetToken: () => void seen.forgotten++,
     onStatus: (s) => void (seen.status = s),
     onSynced: () => void (seen.synced = true),
     onRole: (r) => void seen.roles.push(r),
   });
-  open.push(provider);
-  return { seen, doc, provider };
+  open.push(connection.provider);
+  return { seen, doc, ...connection };
 }
 async function until(what: string, ok: () => boolean) {
   for (const end = Date.now() + 5000; !ok(); await new Promise((r) => setTimeout(r, 10))) if (Date.now() > end) assert.fail(`não aconteceu: ${what}`);
@@ -123,6 +123,33 @@ test("quando a sessão termina, o editor aberto é desconectado, e um token anti
   doc.getText("t").insert(0, "depois de sair");
   await until("avisar que a sessão terminou", () => seen.status === "signed-out");
   assert.ok(!server.hocuspocus.documents.get("p")?.getText("t").toString().includes("depois de sair"));
+});
+
+test("o texto escrito offline é enviado quando a pessoa entra de novo", async () => {
+  let sid: string | null = "s-ana";
+  const { seen, doc, provider, hasUnsent, reconnect } = connect(() => (sid ? token(sid) : Promise.reject(new SignedOutError())));
+  await until("conectar", () => seen.status === "connected" && seen.synced);
+  doc.getText("t").insert(0, "antes ");
+  await until("enviar", () => !hasUnsent());
+
+  provider.configuration.websocketProvider.disconnect();
+  await until("desconectar", () => seen.status === "disconnected");
+  doc.getText("t").insert(0, "offline-2 ");
+  await db.delete(session).where(eq(session.id, "s-ana"));
+  sid = null;
+  await provider.configuration.websocketProvider.connect();
+  await until("avisar que a sessão terminou", () => seen.status === "signed-out");
+  assert.ok(hasUnsent());
+
+  // Back to the tab without having signed in: nothing changes on the screen.
+  reconnect();
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(seen.status, "signed-out");
+
+  await login("s-nova-2");
+  sid = "s-nova-2";
+  reconnect();
+  await until("enviar o texto", () => seen.status === "connected" && !hasUnsent() && !!server.hocuspocus.documents.get("p")?.getText("t").toString().includes("offline-2 "));
 });
 
 test("quem trocou a própria senha em outra aba continua no editor, com a sessão nova", async () => {

@@ -26,6 +26,9 @@ export type { Role };
 export interface Collab {
   doc: Y.Doc;
   provider: HocuspocusProvider;
+  /** See connectProject(). */
+  hasUnsent: () => boolean;
+  reconnect: () => void;
 }
 
 export interface Me {
@@ -51,7 +54,7 @@ export function useCollab(projectId: string, me: Me, initialRole: Role) {
   useEffect(() => {
     const doc = new Y.Doc();
     setTokenOwner(me);
-    const provider = connectProject({
+    const connection = connectProject({
       url: REALTIME_WS_URL,
       projectId,
       doc,
@@ -67,9 +70,10 @@ export function useCollab(projectId: string, me: Me, initialRole: Role) {
         setRole(next);
       },
     });
+    const { provider } = connection;
     const { color, colorLight } = colorForUser(me.id);
     provider.awareness?.setLocalStateField("user", { id: me.id, name: me.name, image: me.image, color, colorLight });
-    setCollab({ doc, provider });
+    setCollab({ doc, ...connection });
     return () => {
       provider.destroy();
       doc.destroy();

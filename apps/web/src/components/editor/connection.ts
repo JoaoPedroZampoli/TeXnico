@@ -5,6 +5,13 @@ import type * as Y from "yjs";
 export type Role = "owner" | "editor" | "viewer";
 export type ConnectionStatus = "connecting" | "connected" | "disconnected" | "denied" | "signed-out";
 
+/** getToken() throws it when nobody is signed in anymore, or somebody else is. */
+export class SignedOutError extends Error {
+  constructor() {
+    super("Sua sessão terminou. Entre de novo.");
+  }
+}
+
 interface ConnectOptions {
   url: string;
   projectId: string;
@@ -23,20 +30,31 @@ interface ConnectOptions {
 /**
  * Connects a document to the realtime server. It gives up only when the server says that this person has no access
  * ("denied") or that the login ended ("signed-out"); any other authentication failure (network, database, expired
- * token) is retried, keeping local edits.
+ * token) is retried, keeping local edits. After "signed-out", reconnect() tries again with the same document, so what
+ * was typed offline is sent once the person signs in.
  */
 export function connectProject({ url, projectId, doc, getToken, forgetToken, onStatus, onSynced, onRole, retryMs = 2000 }: ConnectOptions) {
   let stopped = false;
+  let signedOut = false;
+  /** Something typed here has not reached the server. */
+  let unsent = false;
   let wait = retryMs;
   /** The login ended and a new token was requested: another tab may have signed in again or changed the password. */
   let renewed = false;
+  /** The last getToken() found nobody signed in. */
+  let noLogin = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
 
   const giveUp = (status: "denied" | "signed-out") => {
-    stopped = true;
     clearTimeout(retry);
+    if (status === "denied") stopped = true;
+    else signedOut = true;
     onStatus(status);
     provider.disconnect();
+  };
+  /** While signed out, only a successful connection changes the screen. */
+  const report = (status: ConnectionStatus) => {
+    if (!signedOut) onStatus(status);
   };
 
   const authenticateIn = (delay: number) => {
@@ -54,7 +72,14 @@ export function connectProject({ url, projectId, doc, getToken, forgetToken, onS
     url,
     name: projectId,
     document: doc,
-    token: getToken,
+    token: async () => {
+      try {
+        return await getToken();
+      } catch (e) {
+        noLogin = e instanceof SignedOutError;
+        throw e;
+      }
+    },
     onStatus: ({ status }) => {
       if (stopped) return;
       if (status !== "connected") {
@@ -63,21 +88,21 @@ export function connectProject({ url, projectId, doc, getToken, forgetToken, onS
         retry = undefined;
       }
       // The socket being open is not enough: nothing is saved until the server accepts the token.
-      onStatus(status === "connected" && !provider.isAuthenticated ? "connecting" : (status as ConnectionStatus));
+      report(status === "connected" && !provider.isAuthenticated ? "connecting" : (status as ConnectionStatus));
     },
     onAuthenticated: () => {
       if (stopped) return;
       clearTimeout(retry);
       wait = retryMs;
-      renewed = false;
+      renewed = signedOut = false;
       onStatus("connected");
     },
     onAuthenticationFailed: ({ reason }) => {
       if (stopped) return;
       if (reason === ACCESS_REVOKED) return giveUp("denied");
-      if (reason === SESSION_ENDED && renewed) return giveUp("signed-out");
+      if (noLogin || (reason === SESSION_ENDED && renewed)) return giveUp("signed-out");
       forgetToken();
-      onStatus("connecting");
+      report("connecting");
       if (reason === SESSION_ENDED) {
         renewed = true;
         return authenticateIn(0);
@@ -86,6 +111,9 @@ export function connectProject({ url, projectId, doc, getToken, forgetToken, onS
       wait = Math.min(wait * 2, 30_000);
     },
     onSynced: ({ state }) => state && onSynced(),
+    onUnsyncedChanges: ({ number }) => {
+      if (number === 0) unsent = false;
+    },
     onStateless: ({ payload }) => {
       let msg: { type?: string; role?: Role | null };
       try {
@@ -102,7 +130,21 @@ export function connectProject({ url, projectId, doc, getToken, forgetToken, onS
       clearTimeout(retry);
     },
   });
-  return provider;
+  doc.on("update", (_update: Uint8Array, origin: unknown) => {
+    if (origin !== provider) unsent = true;
+  });
+
+  return {
+    provider,
+    hasUnsent: () => unsent,
+    /** After "signed-out": tries again, e.g. because the person may have signed in from another tab. */
+    reconnect: () => {
+      if (!signedOut || stopped) return;
+      renewed = noLogin = false;
+      forgetToken();
+      provider.connect();
+    },
+  };
 }
 
 /** Waits for the server to receive everything typed here. False if that did not happen in time (e.g. offline). */
