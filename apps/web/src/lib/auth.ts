@@ -4,10 +4,11 @@ import { betterAuth } from "better-auth";
 import { APIError } from "better-auth/api";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { nextCookies } from "better-auth/next-js";
-import { account, and, eq, getDb, gt, lt, lte, or, rateLimit, session, sql, user, verification } from "@texcollab/db";
+import { account, eq, getDb, rateLimit, session, user, verification } from "@texcollab/db";
 import { sharedProjectsOwnedBy } from "./account";
 import { APP_NAME } from "./config";
 import { actionEmail, emailReachesEveryone, sendEmail } from "./email";
+import { countOne, uncountOne } from "./rate-limit";
 import { safeNext } from "./safe-next";
 
 export const socialProviders = {
@@ -26,35 +27,13 @@ const HOUR = 60 * 60;
 const MAX_EMAILS = 3;
 const EMAIL_WINDOW = { confirm: 24 * HOUR, reset: HOUR, exists: 24 * HOUR };
 
-/**
- * Counts one more e-mail, or returns null when there were enough. Better Auth deletes the rows of this table whose
- * lastRequest is old, so here it is when the window ends.
- */
-async function countEmail(key: string, window: number) {
-  const now = Date.now();
-  const ended = lte(rateLimit.lastRequest, now);
-  const [row] = await getDb()
-    .insert(rateLimit)
-    .values({ id: key, key, count: 1, lastRequest: now + window * 1000 })
-    .onConflictDoUpdate({
-      target: rateLimit.key,
-      set: {
-        count: sql`case when ${ended} then 1 else ${rateLimit.count} + 1 end`,
-        lastRequest: sql`case when ${ended} then excluded.last_request else ${rateLimit.lastRequest} end`,
-      },
-      setWhere: or(ended, lt(rateLimit.count, MAX_EMAILS)),
-    })
-    .returning({ endsAt: rateLimit.lastRequest });
-  return row ?? null;
-}
-
 /** Better Auth hides errors thrown while sending, so they are noted here for handleAuth(). */
 async function deliver(kind: keyof typeof EMAIL_WINDOW, userId: string, mail: Parameters<typeof sendEmail>[0]) {
   const request = delivery.getStore();
   const key = `email:${kind}:${userId}`;
   try {
-    const counted = await countEmail(key, EMAIL_WINDOW[kind]);
-    if (!counted) {
+    const endsAt = await countOne(key, { window: EMAIL_WINDOW[kind], max: MAX_EMAILS });
+    if (endsAt === null) {
       console.warn(`[email] limite de ${MAX_EMAILS} mensagens atingido (${kind}); e-mail não enviado.`);
       if (request) request.limited = true;
       return;
@@ -63,10 +42,7 @@ async function deliver(kind: keyof typeof EMAIL_WINDOW, userId: string, mail: Pa
       await sendEmail(mail);
     } catch (e) {
       // It did not arrive, so it does not count.
-      await getDb()
-        .update(rateLimit)
-        .set({ count: sql`${rateLimit.count} - 1` })
-        .where(and(eq(rateLimit.key, key), eq(rateLimit.lastRequest, counted.endsAt), gt(rateLimit.count, 0)));
+      await uncountOne(key, endsAt);
       throw e;
     }
   } catch (e) {
@@ -88,9 +64,11 @@ export const auth = betterAuth({
   trustedOrigins: (process.env.TRUSTED_ORIGINS ?? "").split(",").map((s) => s.trim()).filter(Boolean),
   secret: process.env.BETTER_AUTH_SECRET,
   database: drizzleAdapter(getDb(), { provider: "pg", schema: { user, session, account, verification, rateLimit } }),
-  // In the database: on Vercel each instance has its own memory, so counting there would not limit much.
   rateLimit: {
-    storage: "database",
+    // Better Auth's own counting only starts again after a whole window without requests, which a shared network may never have.
+    customStorage: {
+      consume: async (key, rule) => ({ allowed: (await countOne(key, rule)) !== null, retryAfter: null }),
+    },
     // Per IP address. These send e-mail, and the default (3 every 10 s or 1 min) would let one visitor use up the
     // month's e-mails in hours. A whole class may sign up at once from the same address.
     customRules: {

@@ -33,6 +33,7 @@ import {
   createAnchor,
   getContents,
   getSettingsMap,
+  MAX_QUOTE,
   resolveAnchor,
   resolveMainFile,
   type CommentOp,
@@ -349,7 +350,8 @@ export function ProjectEditor({ projectId, projectName, role: initialRole, me }:
     (from: number, to: number) => {
       const ytext = activeFileId && doc ? getContents(doc).get(activeFileId) : undefined;
       if (!ytext || !activeFileId) return;
-      const quote = ytext.toString().slice(from, to).replace(/\s+/g, " ").trim();
+      // Cut here too: a long selection would be too big for the request that viewers send.
+      const quote = ytext.toString().slice(from, to).replace(/\s+/g, " ").trim().slice(0, MAX_QUOTE);
       setDraft({ fileId: activeFileId, ...createAnchor(ytext, from, to), quote });
       setActiveThreadId(null);
       setCommentsOpen(true);

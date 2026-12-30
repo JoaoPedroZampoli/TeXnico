@@ -38,7 +38,7 @@ export type CommentOp =
   | { type: "deleteMessage"; threadId: string; messageId: string };
 
 export const MAX_COMMENT_TEXT = 4000;
-const MAX_QUOTE = 300;
+export const MAX_QUOTE = 300;
 
 export const getComments = (doc: Y.Doc) => doc.getMap<Y.Map<unknown>>("comments");
 

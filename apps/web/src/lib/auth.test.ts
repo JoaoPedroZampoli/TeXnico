@@ -35,6 +35,8 @@ const post = (path: string, body: unknown, ip = `10.0.0.${++visitor}`) =>
     }),
   );
 const link = (mail: { text: string }) => new URL(mail.text.match(/https:\/\/site\.test\S+/)![0]);
+/** Makes everything that was counted so far older. */
+const hoursLater = (n: number) => pg.query("update rate_limit set last_request = last_request - $1::bigint", [n * 3_600_000]);
 const email = "ana@x.test";
 
 const NAME = "conta bloqueada, veja https://golpe.example";
@@ -137,7 +139,6 @@ test("ninguém usa o site para encher a caixa de outra pessoa", async () => {
   assert.equal((await sentBy(() => post("/sign-up/email", { name: "Bia", email: "bia@x.test", password: "senha-da-bia" }), 1)).sent, 1);
 
   // When the link expires, another one can be sent.
-  const hoursLater = (n: number) => pg.query("update rate_limit set last_request = last_request - $1", [n * 3_600_000]);
   await hoursLater(1);
   assert.equal((await sentBy(reset, 6)).sent, 3);
   assert.equal((await sentBy(signIn, 1)).sent, 0);
@@ -151,4 +152,22 @@ test("um mesmo visitante não cria contas sem parar", async () => {
     status.push((await post("/sign-up/email", { name: "X", email: `muitos${i}@x.test`, password: "senha-qualquer" }, "10.9.9.9")).status);
   }
   assert.deepEqual([status.slice(0, 30).every((s) => s === 200), status[30]], [true, 429]);
+});
+
+test("tentativas de login são contadas no banco, por endereço", async () => {
+  const guess = (ip: string) => post("/sign-in/email", { email, password: "senha-errada" }, ip);
+  const status = [];
+  for (let i = 0; i < 5; i++) status.push((await guess("203.0.113.7")).status);
+  assert.deepEqual(status, [401, 401, 401, 429, 429]);
+  assert.equal((await guess("203.0.113.8")).status, 401);
+  await hoursLater(1);
+  assert.equal((await guess("203.0.113.7")).status, 401);
+});
+
+test("uma rede com muita gente não fica bloqueada por pedidos espalhados ao longo do dia", async () => {
+  for (let i = 0; i < 14; i++) {
+    const res = await post("/request-password-reset", { email: "ninguem@x.test", redirectTo: "/reset-password" }, "203.0.113.9");
+    assert.equal(res.status, 200, `pedido ${i + 1}`);
+    await hoursLater(0.6);
+  }
 });

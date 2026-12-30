@@ -2,9 +2,7 @@ import assert from "node:assert/strict";
 import { before, beforeEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
-import { account, inviteLink, project, projectMember, rateLimit, schema, session, user, verification, type DB } from "@texcollab/db";
-import { betterAuth } from "better-auth";
-import { drizzleAdapter } from "better-auth/adapters/drizzle";
+import { inviteLink, project, projectMember, schema, user, type DB } from "@texcollab/db";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { activeInviteLinks, addInviteLink, addMemberByEmail, changeMemberRole, changeOwner, deleteInviteLink, deleteMember, joinByInvite, roleOf } from "./members";
@@ -80,28 +78,4 @@ test("só o dono muda papéis, remove e transfere, e o projeto nunca fica sem do
   assert.deepEqual([await role("dono"), await role("leitor")], ["owner", "viewer"]);
   assert.equal((await changeOwner(db, "dono", "p", "editora")).ok, true);
   assert.deepEqual([await role("dono"), await role("editora")], ["editor", "owner"]);
-});
-
-test("tentativas de login são contadas no banco", async () => {
-  const auth = betterAuth({
-    baseURL: "http://localhost:3000",
-    secret: "segredo-apenas-para-este-teste-0123456789",
-    database: drizzleAdapter(db, { provider: "pg", schema: { user, session, account, verification, rateLimit } }),
-    emailAndPassword: { enabled: true },
-    rateLimit: { enabled: true, storage: "database" },
-  });
-  const statuses: number[] = [];
-  for (let i = 0; i < 5; i++) {
-    const res = await auth.handler(
-      new Request("http://localhost:3000/api/auth/sign-in/email", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Origin: "http://localhost:3000", "X-Forwarded-For": "203.0.113.7" },
-        body: JSON.stringify({ email: "dono@x.test", password: "senha-errada" }),
-      }),
-    );
-    statuses.push(res.status);
-  }
-  assert.equal(statuses[0], 401);
-  assert.equal(statuses.at(-1), 429);
-  assert.equal((await db.select().from(rateLimit)).length, 1);
 });
