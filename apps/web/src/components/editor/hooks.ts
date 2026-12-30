@@ -19,7 +19,7 @@ import {
 } from "@texcollab/shared";
 import { REALTIME_WS_URL } from "@/lib/config";
 import { connectProject, type ConnectionStatus, type Role } from "./connection";
-import { forgetRealtimeToken, getRealtimeToken } from "./realtime";
+import { forgetRealtimeToken, getRealtimeToken, setTokenOwner } from "./realtime";
 
 export type { Role };
 
@@ -50,6 +50,7 @@ export function useCollab(projectId: string, me: Me, initialRole: Role) {
 
   useEffect(() => {
     const doc = new Y.Doc();
+    setTokenOwner(me);
     const provider = connectProject({
       url: REALTIME_WS_URL,
       projectId,

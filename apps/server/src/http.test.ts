@@ -162,6 +162,15 @@ test("a cópia em disco some quando o projeto é excluído", async () => {
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/internal/projects/p3/access-changed`;
   assert.equal((await fetch(url, { method: "POST", headers: { Authorization: `Bearer ${token}` } })).status, 200);
   assert.ok((await exists("p1")) && !(await exists("p3")));
+  // A copy without a manifest (the first compilation failed halfway) also expires.
+  const half = path.join(compileDir, "projects", "p2");
+  await fs.mkdir(half, { recursive: true });
+  await sweepWorkspaces();
+  assert.ok(await exists("p2"));
+  const old = new Date(Date.now() - 8 * 24 * 60 * 60_000);
+  await fs.utimes(half, old, old);
+  await sweepWorkspaces();
+  assert.ok(!(await exists("p2")));
   // Deleting an account deletes its projects without a notification; the periodic sweep handles those.
   await db.delete(user).where(eq(user.id, "ana"));
   await sweepWorkspaces();

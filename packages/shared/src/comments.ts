@@ -90,6 +90,30 @@ export function resolveAnchor(doc: Y.Doc, thread: Pick<CommentThread, "fileId" |
   }
 }
 
+/**
+ * Puts back the comments of a file whose text was just restored: those without a place in the text anymore return to
+ * the passage they quote. If it appears more than once, there is no way to tell which one it was, so nothing changes.
+ */
+export function reattachComments(doc: Y.Doc, fileId: string) {
+  const ytext = getContents(doc).get(fileId);
+  if (!ytext) return;
+  const content = ytext.toString();
+  getComments(doc).forEach((m) => {
+    if (!(m instanceof Y.Map) || m.get("fileId") !== fileId) return;
+    const at = resolveAnchor(doc, { fileId, start: m.get("start"), end: m.get("end") });
+    if (at && at.to > at.from) return;
+    // The quote has its spaces collapsed, and may have been cut in the middle of a character.
+    const words = String(m.get("quote") ?? "").replace(/[\ud800-\udbff]$/, "").trim().split(/\s+/).filter(Boolean);
+    if (!words.length) return;
+    const pattern = new RegExp(words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+"), "g");
+    const found = pattern.exec(content);
+    if (!found || pattern.exec(content)) return;
+    const anchor = createAnchor(ytext, found.index, found.index + found[0].length);
+    m.set("start", anchor.start);
+    m.set("end", anchor.end);
+  });
+}
+
 const cleanText = (t: unknown) => (typeof t === "string" ? t.trim().slice(0, MAX_COMMENT_TEXT) : "");
 
 export interface CommentActor {

@@ -162,7 +162,9 @@ export const CodeEditor = forwardRef<CodeEditorHandle, Props>(function CodeEdito
 ) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
-  const undoManagers = useRef(new Map<string, Y.UndoManager>());
+  const undoManagers = useRef(new Map<string, { ytext: Y.Text; undo: Y.UndoManager }>());
+  // Restoring a deleted file brings back its id with a new Y.Text.
+  const ytext = getContents(collab.doc).get(fileId);
   const viewState = useRef(new Map<string, { anchor: number; head: number; scroll: number }>());
   const callbacks = useRef({ onCompile, onSyncToPdf, onComment, onSelectThread });
   callbacks.current = { onCompile, onSyncToPdf, onComment, onSelectThread };
@@ -190,7 +192,7 @@ export const CodeEditor = forwardRef<CodeEditorHandle, Props>(function CodeEdito
     return () => {
       v.destroy();
       view.current = null;
-      managers.forEach((m) => m.destroy());
+      managers.forEach((m) => m.undo.destroy());
       managers.clear();
     };
   }, [collab]);
@@ -198,14 +200,13 @@ export const CodeEditor = forwardRef<CodeEditorHandle, Props>(function CodeEdito
   // (Re)build the editor state whenever the file or permissions change.
   useEffect(() => {
     const v = view.current;
-    if (!v) return;
-    const ytext = getContents(collab.doc).get(fileId);
-    if (!ytext) return;
+    if (!v || !ytext) return;
 
-    let undo = undoManagers.current.get(fileId);
-    if (!undo) {
-      undo = new Y.UndoManager(ytext);
-      undoManagers.current.set(fileId, undo);
+    let manager = undoManagers.current.get(fileId);
+    if (manager?.ytext !== ytext) {
+      manager?.undo.destroy();
+      manager = { ytext, undo: new Y.UndoManager(ytext) };
+      undoManagers.current.set(fileId, manager);
     }
 
     const requestComment = (view: EditorView) => {
@@ -295,7 +296,7 @@ export const CodeEditor = forwardRef<CodeEditorHandle, Props>(function CodeEdito
       LATEX_EXT.test(fileName)
         ? latex({ enableLinting: false, autoCloseTags: true, enableTooltips: true, enableAutocomplete: true, autoCloseBrackets: true })
         : [],
-      yCollab(ytext, collab.provider.awareness, { undoManager: undo }),
+      yCollab(ytext, collab.provider.awareness, { undoManager: manager.undo }),
       EditorState.readOnly.of(readOnly),
       EditorView.editable.of(!readOnly),
     ];
@@ -318,7 +319,7 @@ export const CodeEditor = forwardRef<CodeEditorHandle, Props>(function CodeEdito
       const sel = v.state.selection.main;
       viewState.current.set(fileId, { anchor: sel.anchor, head: sel.head, scroll: v.scrollDOM.scrollTop });
     };
-  }, [collab, fileId, fileName, readOnly]);
+  }, [collab, fileId, ytext, fileName, readOnly]);
 
   useEffect(() => {
     pushComments.current();

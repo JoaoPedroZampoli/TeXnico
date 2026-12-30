@@ -17,14 +17,14 @@ function runsLocally(): boolean {
 }
 const isLocal = runsLocally();
 
-/** True when the app can actually deliver e-mail (or prints it to the terminal, on this computer). */
-export const emailEnabled = !!process.env.RESEND_API_KEY || isLocal;
-
 /**
  * True when e-mail reaches anyone. Resend's test sender (used when EMAIL_FROM is empty) only delivers to the
  * Resend account's own address, so requiring e-mail confirmation then would lock everybody else out.
  */
 export const emailReachesEveryone = !!(process.env.RESEND_API_KEY && process.env.EMAIL_FROM);
+
+/** Whether to offer what depends on e-mail. On this computer it always works: the link is printed to the terminal. */
+export const emailEnabled = emailReachesEveryone || isLocal;
 
 interface Mail {
   to: string;

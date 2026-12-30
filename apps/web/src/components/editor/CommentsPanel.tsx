@@ -14,6 +14,10 @@ export interface CommentDraft {
   quote: string;
 }
 
+/** Text being typed in the panel, by thread id (or NEW_COMMENT). Kept outside it, to survive closing the panel. */
+export type CommentTexts = Map<string, string>;
+export const NEW_COMMENT = "";
+
 interface Props {
   doc: Y.Doc;
   threads: CommentThread[];
@@ -21,6 +25,7 @@ interface Props {
   activeFileId: string | null;
   activeThreadId: string | null;
   draft: CommentDraft | null;
+  texts: CommentTexts;
   me: Me;
   /** Editors and owners can delete anyone's comments. */
   canModerate: boolean;
@@ -45,16 +50,25 @@ function Composer({
   placeholder,
   submitLabel,
   autoFocus,
+  texts,
+  textKey,
   onSubmit,
   onCancel,
 }: {
+  texts: CommentTexts;
+  textKey: string;
   placeholder: string;
   submitLabel: string;
   autoFocus?: boolean;
   onSubmit: (text: string) => Promise<boolean>;
   onCancel?: () => void;
 }) {
-  const [text, setText] = useState("");
+  const [text, setTextState] = useState(texts.get(textKey) ?? "");
+  const setText = (value: string) => {
+    setTextState(value);
+    if (value.trim()) texts.set(textKey, value);
+    else texts.delete(textKey);
+  };
   const [busy, setBusy] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -99,7 +113,7 @@ function Composer({
   );
 }
 
-export function CommentsPanel({ doc, threads, files, activeFileId, activeThreadId, draft, me, canModerate, onOp, onCancelDraft, onSelect, onClose }: Props) {
+export function CommentsPanel({ doc, threads, files, activeFileId, activeThreadId, draft, texts, me, canModerate, onOp, onCancelDraft, onSelect, onClose }: Props) {
   const [tab, setTab] = useState<"open" | "resolved">("open");
   const listRef = useRef<HTMLDivElement>(null);
   const paths = useMemo(() => new Map(files.map((f) => [f.id, f.path])), [files]);
@@ -108,7 +122,9 @@ export function CommentsPanel({ doc, threads, files, activeFileId, activeThreadI
   const resolved = threads.filter((t) => t.resolved);
   // Current file first (in text order), then other files by path; deleted files last.
   const visible = useMemo(() => {
-    const list = (tab === "open" ? open : resolved).map((t) => ({ t, pos: resolveAnchor(doc, t)?.from ?? Infinity }));
+    // Someone else resolving or reopening a thread must not take it away from who is typing a reply to it.
+    const replying = (t: CommentThread) => t.id === activeThreadId && texts.has(t.id);
+    const list = threads.filter((t) => t.resolved === (tab === "resolved") || replying(t)).map((t) => ({ t, pos: resolveAnchor(doc, t)?.from ?? Infinity }));
     const rank = (t: CommentThread) => (t.fileId === activeFileId ? 0 : paths.has(t.fileId) ? 1 : 2);
     return list
       .sort((a, b) => rank(a.t) - rank(b.t) || (paths.get(a.t.fileId) ?? "").localeCompare(paths.get(b.t.fileId) ?? "") || a.pos - b.pos)
@@ -116,9 +132,13 @@ export function CommentsPanel({ doc, threads, files, activeFileId, activeThreadI
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threads, tab, activeFileId, paths, doc]);
 
-  // Show resolved threads when one of them is selected from the editor/elsewhere.
+  // Go to the tab of a thread when it is selected, but not every time some thread changes.
+  const shown = useRef<string | null>(null);
   useEffect(() => {
+    if (shown.current === activeThreadId) return;
     const t = threads.find((x) => x.id === activeThreadId);
+    if (activeThreadId && !t) return; // not here yet
+    shown.current = activeThreadId;
     if (t) setTab(t.resolved ? "resolved" : "open");
   }, [activeThreadId, threads]);
 
@@ -158,9 +178,11 @@ export function CommentsPanel({ doc, threads, files, activeFileId, activeThreadI
             <Quote text={draft.quote} />
             <Composer
               autoFocus
+              texts={texts}
+              textKey={NEW_COMMENT}
               placeholder="Escreva um comentário…"
               submitLabel="Comentar"
-              onCancel={onCancelDraft}
+              onCancel={() => (texts.delete(NEW_COMMENT), onCancelDraft())}
               onSubmit={async (text) => {
                 const ok = await onOp({ type: "create", threadId: newThreadId(), fileId: draft.fileId, start: draft.start, end: draft.end, quote: draft.quote, text });
                 if (ok) onCancelDraft();
@@ -194,7 +216,14 @@ export function CommentsPanel({ doc, threads, files, activeFileId, activeThreadI
             active={t.id === activeThreadId}
             me={me}
             canModerate={canModerate}
+            texts={texts}
             onOp={onOp}
+            onReply={async (text) => {
+              const ok = await onOp({ type: "reply", threadId: t.id, text });
+              // Replying reopens a resolved thread.
+              if (ok) setTab("open");
+              return ok;
+            }}
             onSelect={() => onSelect(t)}
           />
         ))}
@@ -220,9 +249,13 @@ function ThreadCard({
   active,
   me,
   canModerate,
+  texts,
   onOp,
+  onReply,
   onSelect,
 }: {
+  texts: CommentTexts;
+  onReply: (text: string) => Promise<boolean>;
   doc: Y.Doc;
   thread: CommentThread;
   path: string | null;
@@ -308,7 +341,7 @@ function ThreadCard({
 
       {active && (
         <div className="mt-2 border-t border-zinc-100 pt-2" onClick={(e) => e.stopPropagation()}>
-          <Composer placeholder="Responder…" submitLabel="Responder" onSubmit={(text) => onOp({ type: "reply", threadId: thread.id, text })} />
+          <Composer texts={texts} textKey={thread.id} placeholder="Responder…" submitLabel="Responder" onSubmit={onReply} />
         </div>
       )}
     </div>

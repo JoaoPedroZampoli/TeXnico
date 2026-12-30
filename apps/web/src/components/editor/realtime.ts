@@ -4,22 +4,41 @@ import { REALTIME_URL } from "@/lib/config";
 
 let cached: { token: string; expiresAt: number } | null = null;
 let inflight: Promise<string> | null = null;
+let identity = "";
+
+/**
+ * The token carries the person's id and name, and this module outlives them: people sign out, sign in with another
+ * account and change their name without reloading the page. Call it before connecting.
+ */
+export function setTokenOwner(me: { id: string; name: string }) {
+  const next = JSON.stringify([me.id, me.name]);
+  if (next === identity) return;
+  identity = next;
+  cached = null;
+  inflight = null;
+}
 
 /** Returns a valid token for the realtime server, refreshing it shortly before it expires. */
 export function getRealtimeToken(): Promise<string> {
   if (cached && cached.expiresAt - Date.now() > 5 * 60_000) return Promise.resolve(cached.token);
-  inflight ??= fetch("/api/realtime-token", { cache: "no-store" })
+  if (inflight) return inflight;
+  const request = fetch("/api/realtime-token", { cache: "no-store" })
     .then(async (r) => {
       if (r.status === 401) {
         window.location.href = `/login?next=${encodeURIComponent(location.pathname)}`;
         throw new Error("Sessão expirada");
       }
       if (!r.ok) throw new Error("Não foi possível obter o token");
-      cached = await r.json();
-      return cached!.token;
+      const fresh: { token: string; expiresAt: number } = await r.json();
+      // Asked for before the person changed: not to be reused.
+      if (inflight === request) cached = fresh;
+      return fresh.token;
     })
-    .finally(() => (inflight = null));
-  return inflight;
+    .finally(() => {
+      if (inflight === request) inflight = null;
+    });
+  inflight = request;
+  return request;
 }
 
 /** Makes the next getRealtimeToken() fetch a new token. */

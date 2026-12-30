@@ -177,9 +177,9 @@ a página orienta a falar com quem administra o site (`CONTACT_EMAIL`). O envio 
 [Resend](https://resend.com), que tem plano gratuito (3 mil e-mails por mês).
 
 1. Crie uma conta e uma *API key* (permissão *Sending access*). Defina `RESEND_API_KEY` na Vercel.
-2. Sem domínio próprio, o Resend só entrega para o e-mail da sua própria conta (bom para testar). Para enviar a
-   qualquer pessoa, verifique um domínio em *Domains* e defina `EMAIL_FROM`, por exemplo
-   `TeXnico <nao-responda@seudominio.com>`.
+2. Verifique um domínio em *Domains* e defina `EMAIL_FROM`, por exemplo `TeXnico <nao-responda@seudominio.com>`. Sem
+   domínio próprio, o Resend só entrega para o e-mail da sua própria conta; por isso, sem `EMAIL_FROM`, o site publicado
+   se comporta como se não enviasse e-mails.
 
 Com `RESEND_API_KEY` **e** `EMAIL_FROM` definidos, contas com senha precisam confirmar o e-mail antes de entrar (contas
 antigas recebem o link no próximo login). Sem os dois, qualquer pessoa pode criar conta com um e-mail que não é dela.

@@ -1,7 +1,9 @@
 import * as Y from "yjs";
+import { reattachComments } from "./comments";
 import { diffSequences } from "./diff";
 import {
   COMPILERS,
+  MAX_FILE_NAME,
   filePath,
   findChild,
   getContents,
@@ -120,6 +122,25 @@ function putText(doc: Y.Doc, id: string, content: string) {
     t.insert(0, content);
     contents.set(id, t);
   }
+  reattachComments(doc, id);
+}
+
+/** `name`, or if another entry of that folder uses it, "name (restaurado).ext", "name (restaurado 2).ext"… */
+function freeName(doc: Y.Doc, parentId: string | null, id: string, name: string, isFolder: boolean): string {
+  const taken = new Set<string>();
+  getFiles(doc).forEach((f, key) => {
+    if (key !== id && f.parentId === parentId) taken.add(f.name.toLowerCase());
+  });
+  const dot = isFolder ? -1 : name.lastIndexOf(".");
+  // A very long "extension" is just part of the name.
+  const ext = dot > 0 && name.length - dot <= 20 ? name.slice(dot) : "";
+  const base = name.slice(0, name.length - ext.length);
+  let free = name;
+  for (let n = 1; taken.has(free.toLowerCase()); n++) {
+    const suffix = ` (restaurado${n > 1 ? ` ${n}` : ""})`;
+    free = base.slice(0, MAX_FILE_NAME - suffix.length - ext.length).replace(/[\ud800-\udbff]$/, "") + suffix + ext;
+  }
+  return free;
 }
 
 /** Makes the whole project (files, contents, settings) match the snapshot. Chat and comments are kept. */
@@ -173,19 +194,13 @@ export function restoreFile(doc: Y.Doc, snap: VersionSnapshot, fileId: string): 
       const clash = findChild(doc, fParent, folder.name);
       if (clash?.kind === "folder") parentId = clash.id;
       else {
-        files.set(folder.id, { ...folder, parentId: fParent, name: clash ? `${folder.name} (restaurado)` : folder.name });
+        files.set(folder.id, { ...folder, parentId: fParent, name: freeName(doc, fParent, folder.id, folder.name, true) });
         parentId = folder.id;
       }
     }
     const finalParent = entry.parentId === null || files.has(entry.parentId) ? entry.parentId : parentId;
-    const clash = findChild(doc, finalParent, entry.name);
     const cur = files.get(fileId);
-    let name = entry.name;
-    if (clash && clash.id !== fileId) {
-      const dot = name.lastIndexOf(".");
-      name = dot > 0 ? `${name.slice(0, dot)} (restaurado)${name.slice(dot)}` : `${name} (restaurado)`;
-    }
-    const next: FileEntry = { ...entry, parentId: finalParent, name };
+    const next: FileEntry = { ...entry, parentId: finalParent, name: freeName(doc, finalParent, fileId, entry.name, false) };
     if (!cur || !sameEntry(cur, next)) files.set(fileId, next);
     if (entry.kind === "text") putText(doc, fileId, snap.contents[fileId] ?? "");
   });

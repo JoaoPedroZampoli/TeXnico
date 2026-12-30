@@ -80,11 +80,13 @@ export function isTextFileName(name: string): boolean {
 /** File names that could be used to execute code during compilation. */
 const FORBIDDEN_NAMES = new Set(["latexmkrc", ".latexmkrc"]);
 
+export const MAX_FILE_NAME = 120;
+
 /** Returns an error message (pt-BR) or null when the name is valid. */
 export function validateFileName(name: string): string | null {
   const n = name.trim();
   if (!n) return "O nome não pode ficar vazio.";
-  if (n.length > 120) return "Nome muito longo.";
+  if (n.length > MAX_FILE_NAME) return "Nome muito longo.";
   if (n === "." || n === "..") return "Nome inválido.";
   if (/[\/\\\x00-\x1f:*?"<>|]/.test(n)) return 'O nome não pode conter / \\ : * ? " < > |';
   // latexmk runs its tools through a shell, where "`" and "$" are special even inside quotes, and a leading "-" is an option.

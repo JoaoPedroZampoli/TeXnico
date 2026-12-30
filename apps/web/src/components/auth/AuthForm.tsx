@@ -68,7 +68,8 @@ export function AuthForm({
     const res =
       mode === "signup"
         ? await authClient.signUp.email({ name: name.trim(), email: email.trim(), password, callbackURL: next })
-        : await authClient.signIn.email({ email: email.trim(), password });
+        : // The confirmation link, sent when the address was not confirmed yet, must also lead to `next`.
+          await authClient.signIn.email({ email: email.trim(), password, callbackURL: next });
     if (res.error) {
       setError(
         res.error.status === 429
@@ -84,6 +85,8 @@ export function AuthForm({
       setLoading(null);
       return;
     }
+    // On login, authClient itself goes to callbackURL.
+    if (mode === "login") return;
     router.replace(next);
     router.refresh();
   }

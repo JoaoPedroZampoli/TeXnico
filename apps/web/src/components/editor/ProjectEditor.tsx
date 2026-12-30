@@ -43,7 +43,7 @@ import {
 import { renameProject } from "@/lib/actions";
 import { Avatar, Button, cn, Logo, Menu, MenuItem, Spinner } from "../ui";
 import { ChatPanel } from "./ChatPanel";
-import { CommentsPanel, type CommentDraft } from "./CommentsPanel";
+import { CommentsPanel, NEW_COMMENT, type CommentDraft, type CommentTexts } from "./CommentsPanel";
 import { CodeEditor, type CodeEditorHandle } from "./CodeEditor";
 import { FileTree } from "./FileTree";
 import { useChat, useCollab, useComments, useFiles, usePresence, useSettings, type Me, type Role } from "./hooks";
@@ -113,6 +113,7 @@ export function ProjectEditor({ projectId, projectName, role: initialRole, me }:
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [draft, setDraft] = useState<CommentDraft | null>(null);
+  const [commentTexts] = useState<CommentTexts>(() => new Map());
   const [highlight, setHighlight] = useState<{ boxes: SynctexBox[]; nonce: number } | null>(null);
   const [autoCompile, setAutoCompile] = useLocalStorage("texcollab:autoCompile", false);
   const [lastFile, setLastFile] = useLocalStorage<string | null>(`texcollab:lastFile:${projectId}`, null);
@@ -827,6 +828,7 @@ export function ProjectEditor({ projectId, projectName, role: initialRole, me }:
       activeFileId={activeFileId}
       activeThreadId={activeThreadId}
       draft={draft}
+      texts={commentTexts}
       me={me}
       canModerate={!readOnly}
       onOp={commentOp}
@@ -835,7 +837,7 @@ export function ProjectEditor({ projectId, projectName, role: initialRole, me }:
         selectThread(t);
         if (isMobile) setCommentsOpen(false);
       }}
-      onClose={() => (setCommentsOpen(false), setDraft(null))}
+      onClose={() => (setCommentsOpen(false), setDraft(null), commentTexts.delete(NEW_COMMENT))}
     />
   );
 

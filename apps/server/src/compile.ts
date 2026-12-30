@@ -284,7 +284,8 @@ export async function sweepWorkspaces() {
   const ids = [...new Set([...(await list("projects")), ...(await list("output"))])];
   const existing = await existingProjects(ids);
   for (const id of ids) {
-    const lastUse = await fs.stat(path.join(projectDir(id), MANIFEST)).then((s) => s.mtimeMs, () => Date.now());
+    // Without a manifest (the first compilation failed halfway), the folder itself tells when it was used.
+    const lastUse = await fs.stat(path.join(projectDir(id), MANIFEST)).catch(() => fs.stat(projectDir(id))).then((s) => s.mtimeMs, () => 0);
     if (!existing.has(id) || Date.now() - lastUse > IDLE_MS) await removeWorkspace(id);
   }
 }
