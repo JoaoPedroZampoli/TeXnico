@@ -10,7 +10,7 @@ import {
   takeSnapshot,
   type VersionSnapshot,
 } from "@texcollab/shared";
-import { and, desc, eq, getDb, inArray, isNull, projectVersion, sql, user, type VersionKind } from "./db";
+import { and, desc, eq, getDb, inArray, isNull, lte, projectVersion, sql, user, type VersionKind } from "./db";
 import { env } from "./env";
 import { vault } from "./vault";
 
@@ -68,7 +68,8 @@ export function trackAuthors(projectId: string, doc: Y.Doc) {
 }
 
 const locks = new Map<string, Promise<unknown>>();
-function serialized<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
+/** Runs one task at a time per project. */
+export function serialized<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
   const next = (locks.get(projectId) ?? Promise.resolve()).catch(() => {}).then(fn);
   locks.set(projectId, next);
   next.finally(() => locks.get(projectId) === next && locks.delete(projectId)).catch(() => {});
@@ -193,10 +194,34 @@ export async function setVersionLabel(projectId: string, versionId: string, labe
   return res.length > 0;
 }
 
+/** Deletes a version, and with `older` also every version before it. Returns how many were deleted. */
+export function deleteVersions(projectId: string, versionId: string, older: boolean): Promise<number> {
+  return serialized(projectId, async () => {
+    const inProject = eq(projectVersion.projectId, projectId);
+    const [target] = await getDb()
+      .select({ createdAt: projectVersion.createdAt })
+      .from(projectVersion)
+      .where(and(inProject, eq(projectVersion.id, versionId)));
+    if (!target) return 0;
+    const which = older ? lte(projectVersion.createdAt, target.createdAt) : eq(projectVersion.id, versionId);
+    const gone = await getDb().delete(projectVersion).where(and(inProject, which)).returning({ id: projectVersion.id });
+    // "Nothing changed since the last version" must now refer to the last one that still exists.
+    const [last] = await getDb()
+      .select({ hash: projectVersion.contentHash })
+      .from(projectVersion)
+      .where(inProject)
+      .orderBy(desc(projectVersion.createdAt))
+      .limit(1);
+    (await tracker(projectId)).lastHash = last?.hash ?? null;
+    return gone.length;
+  });
+}
+
 /** Asset ids still referenced by some version of the project (kept by garbage collection). */
 export async function versionAssetIds(projectId: string): Promise<string[]> {
-  const rows = await getDb().execute<{ id: string }>(
-    sql`select distinct unnest(${projectVersion.assetIds}) as id from ${projectVersion} where ${projectVersion.projectId} = ${projectId}`,
-  );
-  return [...rows].map((r) => r.id);
+  const rows = await getDb()
+    .selectDistinct({ id: sql<string>`unnest(${projectVersion.assetIds})` })
+    .from(projectVersion)
+    .where(eq(projectVersion.projectId, projectId));
+  return rows.map((r) => r.id);
 }

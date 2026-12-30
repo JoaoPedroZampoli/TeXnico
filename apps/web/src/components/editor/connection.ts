@@ -1,9 +1,9 @@
 import { HocuspocusProvider } from "@hocuspocus/provider";
-import { ACCESS_REVOKED } from "@texcollab/shared";
+import { ACCESS_REVOKED, SESSION_ENDED } from "@texcollab/shared";
 import type * as Y from "yjs";
 
 export type Role = "owner" | "editor" | "viewer";
-export type ConnectionStatus = "connecting" | "connected" | "disconnected" | "denied";
+export type ConnectionStatus = "connecting" | "connected" | "disconnected" | "denied" | "signed-out";
 
 interface ConnectOptions {
   url: string;
@@ -21,31 +21,33 @@ interface ConnectOptions {
 }
 
 /**
- * Connects a document to the realtime server. Only the server saying that this person has no access ends in
- * "denied"; any other authentication failure (network, database, expired token) is retried, keeping local edits.
+ * Connects a document to the realtime server. It gives up only when the server says that this person has no access
+ * ("denied") or that the login ended ("signed-out"); any other authentication failure (network, database, expired
+ * token) is retried, keeping local edits.
  */
 export function connectProject({ url, projectId, doc, getToken, forgetToken, onStatus, onSynced, onRole, retryMs = 2000 }: ConnectOptions) {
   let stopped = false;
   let wait = retryMs;
+  /** The login ended and a new token was requested: another tab may have signed in again or changed the password. */
+  let renewed = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
 
-  const deny = () => {
+  const giveUp = (status: "denied" | "signed-out") => {
     stopped = true;
     clearTimeout(retry);
-    onStatus("denied");
+    onStatus(status);
     provider.disconnect();
   };
 
-  const authenticateLater = () => {
+  const authenticateIn = (delay: number) => {
     clearTimeout(retry);
     const timer = setTimeout(async () => {
       if (stopped || provider.isAuthenticated) return;
       await provider.sendToken();
       // Still the latest attempt: the token was sent, and neither failed nor was replaced by a reconnection.
       if (!stopped && retry === timer) provider.startSync();
-    }, wait);
+    }, delay);
     retry = timer;
-    wait = Math.min(wait * 2, 30_000);
   };
 
   const provider: HocuspocusProvider = new HocuspocusProvider({
@@ -67,14 +69,21 @@ export function connectProject({ url, projectId, doc, getToken, forgetToken, onS
       if (stopped) return;
       clearTimeout(retry);
       wait = retryMs;
+      renewed = false;
       onStatus("connected");
     },
     onAuthenticationFailed: ({ reason }) => {
       if (stopped) return;
-      if (reason === ACCESS_REVOKED) return deny();
+      if (reason === ACCESS_REVOKED) return giveUp("denied");
+      if (reason === SESSION_ENDED && renewed) return giveUp("signed-out");
       forgetToken();
       onStatus("connecting");
-      authenticateLater();
+      if (reason === SESSION_ENDED) {
+        renewed = true;
+        return authenticateIn(0);
+      }
+      authenticateIn(wait);
+      wait = Math.min(wait * 2, 30_000);
     },
     onSynced: ({ state }) => state && onSynced(),
     onStateless: ({ payload }) => {
@@ -86,7 +95,7 @@ export function connectProject({ url, projectId, doc, getToken, forgetToken, onS
       }
       if (stopped || msg.type !== "access") return;
       if (msg.role) onRole(msg.role);
-      else deny();
+      else giveUp("denied");
     },
     onDestroy: () => {
       stopped = true;
@@ -94,4 +103,11 @@ export function connectProject({ url, projectId, doc, getToken, forgetToken, onS
     },
   });
   return provider;
+}
+
+/** Waits for the server to receive everything typed here. False if that did not happen in time (e.g. offline). */
+export async function waitUntilReceived(provider: HocuspocusProvider, timeoutMs = 3000): Promise<boolean> {
+  const received = () => provider.isAuthenticated && !provider.hasUnsyncedChanges;
+  for (const end = Date.now() + timeoutMs; !received() && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50));
+  return received();
 }

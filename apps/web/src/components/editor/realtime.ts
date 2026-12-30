@@ -52,7 +52,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request(path: string, init: RequestInit = {}): Promise<Response> {
+async function request(path: string, init: RequestInit = {}, retry = true): Promise<Response> {
   const token = await getRealtimeToken();
   let res: Response;
   try {
@@ -62,6 +62,11 @@ async function request(path: string, init: RequestInit = {}): Promise<Response> 
     });
   } catch {
     throw new ApiError(0, "Servidor de compilação indisponível. Ele pode estar iniciando — tente de novo em alguns segundos.");
+  }
+  if (res.status === 401 && retry) {
+    // The login behind the token ended, but there may be a newer one (e.g. the password was changed in another tab).
+    forgetRealtimeToken();
+    return request(path, init, false);
   }
   if (!res.ok) {
     const body = await res.json().catch(() => null);

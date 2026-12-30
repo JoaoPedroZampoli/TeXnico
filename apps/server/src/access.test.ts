@@ -5,13 +5,13 @@ import { fileURLToPath } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
 import type { HocuspocusProvider } from "@hocuspocus/provider";
 import { Server } from "@hocuspocus/server";
-import { and, eq, project, projectMember, schema, user, type DB, type Role } from "@texcollab/db";
+import { and, eq, project, projectMember, schema, session, user, type DB, type Role } from "@texcollab/db";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { SignJWT } from "jose";
 import * as Y from "yjs";
 // The browser side of the same protocol.
-import { connectProject } from "../../web/src/components/editor/connection";
+import { connectProject, waitUntilReceived } from "../../web/src/components/editor/connection";
 
 const secret = randomBytes(32).toString("base64");
 Object.assign(process.env, { DATABASE_URL: "postgres://unused@127.0.0.1:1/unused", REALTIME_SECRET: secret, DATA_ENCRYPTION_KEY: randomBytes(32).toString("base64") });
@@ -31,12 +31,13 @@ const server = new Server({
     return accessHooks.onAuthenticate(data);
   },
 });
-const token = () =>
-  new SignJWT({ name: "Ana" }).setProtectedHeader({ alg: "HS256" }).setSubject("ana").setAudience("texcollab-realtime").setExpirationTime("5m").sign(new TextEncoder().encode(secret));
+const token = (sid = "s-ana") =>
+  new SignJWT({ name: "Ana", sid }).setProtectedHeader({ alg: "HS256" }).setSubject("ana").setAudience("texcollab-realtime").setExpirationTime("5m").sign(new TextEncoder().encode(secret));
 const setRole = (role: Role) => db.update(projectMember).set({ role }).where(and(eq(projectMember.projectId, "p"), eq(projectMember.userId, "ana")));
 
 const open: HocuspocusProvider[] = [];
-function connect(getToken: () => Promise<string> = token) {
+const login = (id: string) => db.insert(session).values({ id, token: id, userId: "ana", expiresAt: new Date(Date.now() + 3600_000) }).onConflictDoNothing();
+function connect(getToken: () => Promise<string> = () => token()) {
   const seen = { status: "", synced: false, roles: [] as string[], forgotten: 0 };
   const doc = new Y.Doc();
   const provider = connectProject({
@@ -64,6 +65,7 @@ beforeEach(async () => {
   for (const p of open.splice(0)) p.destroy();
   await db.insert(projectMember).values({ projectId: "p", userId: "ana", role: "editor" }).onConflictDoNothing();
   await setRole("editor");
+  await login("s-ana");
 });
 after(async () => {
   for (const p of open) p.destroy();
@@ -109,4 +111,43 @@ test("sem acesso de verdade: avisa e não insiste", async () => {
   await new Promise((r) => setTimeout(r, 200));
   assert.equal(calls, 1);
   assert.deepEqual([a.seen.status, b.seen.status, b.seen.forgotten], ["denied", "denied", 0]);
+});
+
+test("quando a sessão termina, o editor aberto é desconectado, e um token antigo não entra", async () => {
+  const { seen, doc } = connect();
+  await until("conectar", () => seen.status === "connected" && seen.synced);
+  await refreshAccess(server.hocuspocus, "p");
+  assert.equal(seen.status, "connected");
+  await db.delete(session).where(eq(session.id, "s-ana"));
+  await refreshAccess(server.hocuspocus, "p");
+  doc.getText("t").insert(0, "depois de sair");
+  await until("avisar que a sessão terminou", () => seen.status === "signed-out");
+  assert.ok(!server.hocuspocus.documents.get("p")?.getText("t").toString().includes("depois de sair"));
+});
+
+test("quem trocou a própria senha em outra aba continua no editor, com a sessão nova", async () => {
+  // As in the browser: the token is reused until it is refused.
+  const { seen, doc } = connect(() => token(seenForgotten() ? "s-nova" : "s-ana"));
+  function seenForgotten() {
+    return seen.forgotten > 0;
+  }
+  await until("conectar", () => seen.status === "connected" && seen.synced);
+  await login("s-nova");
+  await db.delete(session).where(eq(session.id, "s-ana"));
+  await refreshAccess(server.hocuspocus, "p");
+  await until("esquecer o token antigo", () => seen.forgotten === 1);
+  doc.getText("t").insert(0, "nova ");
+  await until("salvar com a sessão nova", () => seen.status === "connected" && !!server.hocuspocus.documents.get("p")?.getText("t").toString().includes("nova "));
+});
+
+test("salvar uma versão espera o servidor receber o texto, e avisa se não der", async () => {
+  const { seen, doc, provider } = connect();
+  await until("conectar", () => seen.status === "connected" && seen.synced);
+  doc.getText("t").insert(0, "agora ");
+  assert.equal(await waitUntilReceived(provider), true);
+  assert.ok(server.hocuspocus.documents.get("p")!.getText("t").toString().includes("agora "));
+  provider.configuration.websocketProvider.disconnect();
+  await until("desconectar", () => seen.status === "disconnected");
+  doc.getText("t").insert(0, "offline ");
+  assert.equal(await waitUntilReceived(provider, 200), false);
 });

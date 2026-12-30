@@ -4,7 +4,7 @@ import * as schema from "./schema";
 
 export * from "./schema";
 export { schema };
-export { and, asc, eq, desc, exists, gt, inArray, isNull, lt, ne, notInArray, or, sql } from "drizzle-orm";
+export { and, asc, eq, desc, exists, gt, inArray, isNull, lt, lte, ne, notInArray, or, sql } from "drizzle-orm";
 
 export type DB = ReturnType<typeof createDb>;
 

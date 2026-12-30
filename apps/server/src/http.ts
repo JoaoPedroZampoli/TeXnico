@@ -2,7 +2,7 @@ import fs from "node:fs";
 import express, { type NextFunction, type Request, type Response } from "express";
 import JSZip from "jszip";
 import type { Hocuspocus } from "@hocuspocus/server";
-import { and, asset, eq, getDb, inArray, newAssetId, project, sql } from "./db";
+import { and, asset, eq, getDb } from "./db";
 import {
   applyCommentOp,
   restoreFile,
@@ -24,8 +24,9 @@ import { refreshAccess } from "./access";
 import { HttpError, requireRole, verifyInternalToken, verifyToken, type TokenUser } from "./auth";
 import type { Role } from "./db";
 import { vault } from "./vault";
-import { listVersions, loadVersion, saveVersion, setVersionLabel } from "./versions";
-import { createKeyedLock, rateLimiter } from "./limits";
+import { deleteVersions, listVersions, loadVersion, saveVersion, setVersionLabel } from "./versions";
+import { rateLimiter } from "./limits";
+import { collectGarbage, storeAsset } from "./storage";
 import { compileProject, getBuild, removeWorkspaceIfDeleted, snapshotProject, synctexForward, synctexInverse } from "./compile";
 import { env } from "./env";
 
@@ -37,33 +38,6 @@ const MIME: Record<string, string> = {
 const mimeFor = (name: string) => MIME[name.split(".").pop()?.toLowerCase() ?? ""] ?? "application/octet-stream";
 
 type Authed = Request & { user: TokenUser; role: Role };
-
-/** Bytes uploaded to all projects of this person, including files kept only by old versions. */
-async function storageUsed(ownerId: string): Promise<number> {
-  const [row] = await getDb()
-    .select({ total: sql<string>`coalesce(sum(${asset.size}), 0)` })
-    .from(asset)
-    .innerJoin(project, eq(project.id, asset.projectId))
-    .where(eq(project.ownerId, ownerId));
-  return Number(row.total);
-}
-
-/** Uploads to projects of the same owner are measured and stored one at a time, so together they cannot pass the limit. */
-const withOwnerLock = createKeyedLock();
-
-/** Stores an uploaded file, encrypted, if it fits in the owner's limit. Returns its id. */
-async function storeAsset(projectId: string, name: string, body: Buffer): Promise<string> {
-  const [row] = await getDb().select({ ownerId: project.ownerId }).from(project).where(eq(project.id, projectId));
-  if (!row) throw new HttpError(404, "Projeto não encontrado");
-  return withOwnerLock(row.ownerId, async () => {
-    if ((await storageUsed(row.ownerId)) + body.length > env.maxStorageBytes) {
-      throw new HttpError(413, `O dono do projeto atingiu o limite de ${env.maxStorageBytes / 1024 / 1024} MB em arquivos enviados.`);
-    }
-    const id = newAssetId();
-    await getDb().insert(asset).values({ id, projectId, data: vault.seal("asset", id, body), mime: mimeFor(name), size: body.length });
-    return id;
-  });
-}
 
 export function createApp(hocuspocus: Hocuspocus) {
   const app = express();
@@ -231,6 +205,23 @@ export function createApp(hocuspocus: Hocuspocus) {
     res.json({ ok: true });
   });
 
+  // Delete a version, or (body.older) also the ones before it, and the files that only they were keeping.
+  app.post("/projects/:id/versions/:versionId/delete", auth, perMinute(60), write, json, async (req, res) => {
+    const projectId = String(req.params.id);
+    const { user, role } = req as Authed;
+    if (role !== "owner") throw new HttpError(403, "Só o dono do projeto pode excluir versões");
+    const deleted = await deleteVersions(projectId, String(req.params.versionId), req.body?.older === true);
+    if (!deleted) throw new HttpError(404, "Versão não encontrada");
+    const conn = await hocuspocus.openDirectConnection(projectId, { userId: user.userId, system: true });
+    let freed: number;
+    try {
+      freed = await collectGarbage(projectId, conn.document!, { force: true });
+    } finally {
+      await conn.disconnect();
+    }
+    res.json({ deleted, freed });
+  });
+
   // Restore the whole project, or one file (body.fileId), to a saved version. The current state is saved first.
   app.post("/projects/:id/versions/:versionId/restore", auth, perMinute(20), write, json, async (req, res) => {
     const projectId = String(req.params.id);
@@ -270,7 +261,7 @@ export function createApp(hocuspocus: Hocuspocus) {
       const body: Buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       const isText = isTextFileName(name) && !body.subarray(0, 8000).includes(0);
 
-      const assetId = isText ? undefined : await storeAsset(projectId, name, body);
+      const assetId = isText ? undefined : await storeAsset(projectId, mimeFor(name), body);
 
       const conn = await hocuspocus.openDirectConnection(projectId, { userId: (req as Authed).user.userId, system: true });
       let fileId = "";

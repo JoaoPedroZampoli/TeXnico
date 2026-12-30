@@ -128,7 +128,7 @@ export function AuthForm({
             <MailCheck className="mt-0.5 h-4 w-4 shrink-0" />
             <p>
               Enviamos um link para <b className="wrap-anywhere">{confirmEmail}</b>. Abra o link para entrar; ele vale por 24 horas. Não
-              achou? Olhe a caixa de spam.
+              achou? Olhe a caixa de spam ou crie a conta de novo para receber outro e-mail.
             </p>
           </div>
         </Notice>

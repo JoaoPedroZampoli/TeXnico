@@ -41,11 +41,13 @@ import {
   type ResolvedFile,
 } from "@texcollab/shared";
 import { renameProject } from "@/lib/actions";
+import { authClient } from "@/lib/auth-client";
 import { Avatar, Button, cn, Logo, Menu, MenuItem, Spinner } from "../ui";
 import { ChatPanel } from "./ChatPanel";
 import { CommentsPanel, NEW_COMMENT, type CommentDraft, type CommentTexts } from "./CommentsPanel";
 import { CodeEditor, type CodeEditorHandle } from "./CodeEditor";
 import { FileTree } from "./FileTree";
+import { waitUntilReceived } from "./connection";
 import { useChat, useCollab, useComments, useFiles, usePresence, useSettings, type Me, type Role } from "./hooks";
 import { LogPanel } from "./LogPanel";
 import { PdfViewer } from "./PdfViewer";
@@ -202,7 +204,7 @@ export function ProjectEditor({ projectId, projectName, role: initialRole, me }:
       setCompileError(null);
       try {
         // Make sure our latest keystrokes reached the server before compiling.
-        for (let i = 0; i < 20 && collab.provider.hasUnsyncedChanges; i++) await new Promise((r) => setTimeout(r, 100));
+        await waitUntilReceived(collab.provider, 2000);
         const res = await api.json<CompileResult>(`/projects/${projectId}/compile`, { clean });
         setResult(res);
         if (res.buildId) setPdfData(await api.arrayBuffer(`/projects/${projectId}/builds/${res.buildId}/output.pdf`));
@@ -432,6 +434,27 @@ export function ProjectEditor({ projectId, projectName, role: initialRole, me }:
         <Link href="/projects" className="mt-2 rounded-lg bg-zinc-900 px-4 py-2 text-sm text-white">
           Voltar aos projetos
         </Link>
+      </div>
+    );
+  }
+
+  if (status === "signed-out") {
+    return (
+      <div className="flex h-dvh flex-col items-center justify-center gap-3 p-6 text-center">
+        <AlertCircle className="text-amber-500" />
+        <h1 className="text-lg font-semibold">Sua sessão terminou</h1>
+        <p className="max-w-sm text-sm text-zinc-600">Você saiu da conta ou a senha foi trocada em outro dispositivo. Entre de novo para continuar.</p>
+        <Button
+          variant="primary"
+          className="mt-2"
+          onClick={async () => {
+            // Clears the cookies of the old login; otherwise the site could still take it as valid for a few minutes.
+            await authClient.signOut().catch(() => {});
+            window.location.href = `/login?next=${encodeURIComponent(`/project/${projectId}`)}`;
+          }}
+        >
+          Entrar de novo
+        </Button>
       </div>
     );
   }
@@ -931,7 +954,7 @@ export function ProjectEditor({ projectId, projectName, role: initialRole, me }:
       )}
 
       {historyOpen && doc && (
-        <VersionHistory projectId={projectId} doc={doc} canEdit={!readOnly} isMobile={isMobile} onClose={() => setHistoryOpen(false)} onMessage={showToast} />
+        <VersionHistory projectId={projectId} doc={doc} canEdit={!readOnly} isOwner={role === "owner"} isMobile={isMobile} received={() => waitUntilReceived(collab!.provider)} onClose={() => setHistoryOpen(false)} onMessage={showToast} />
       )}
 
       <ShareDialog projectId={projectId} projectName={name} meId={me.id} open={shareOpen} onClose={() => setShareOpen(false)} />

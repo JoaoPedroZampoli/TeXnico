@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
 import { Database } from "@hocuspocus/extension-database";
 import { Hocuspocus } from "@hocuspocus/server";
-import { asset, eq, project, projectMember, schema, user, type DB } from "@texcollab/db";
+import { asset, eq, project, projectMember, projectVersion, schema, session, user, type DB } from "@texcollab/db";
 import { createAnchor, createProjectDoc, findChild, getContents, getFiles, resolveAnchor } from "@texcollab/shared";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
@@ -45,8 +45,8 @@ const sign = (audience: string, claims: Record<string, unknown>) =>
   new SignJWT(claims).setProtectedHeader({ alg: "HS256" }).setAudience(audience).setExpirationTime("5m").sign(new TextEncoder().encode(secret));
 
 async function call(userId: string, url: string, init: RequestInit = {}) {
-  const token = await sign("texcollab-realtime", { sub: userId, name: userId });
-  return fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${url}`, { ...init, headers: { Authorization: `Bearer ${token}` } });
+  const token = await sign("texcollab-realtime", { sub: userId, name: userId, sid: `s-${userId}` });
+  return fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${url}`, { ...init, headers: { Authorization: `Bearer ${token}`, ...(typeof init.body === "string" && { "Content-Type": "application/json" }) } });
 }
 const upload = (userId: string, projectId: string, name: string, body: Buffer) =>
   call(userId, `/projects/${projectId}/upload?name=${encodeURIComponent(name)}`, { method: "POST", body: new Uint8Array(body) });
@@ -54,7 +54,10 @@ const zipOf = async (projectId: string) => JSZip.loadAsync(await (await call("an
 
 before(async () => {
   await migrate(drizzle(pg), { migrationsFolder: fileURLToPath(new URL("../../../packages/db/migrations", import.meta.url)) });
-  for (const id of ["ana", "bia", "caio"]) await db.insert(user).values({ id, name: id, email: `${id}@x.test` });
+  for (const id of ["ana", "bia", "caio"]) {
+    await db.insert(user).values({ id, name: id, email: `${id}@x.test` });
+    await db.insert(session).values({ id: `s-${id}`, token: id, userId: id, expiresAt: new Date(Date.now() + 3600_000) });
+  }
   for (const [id, ownerId] of [["p1", "ana"], ["p2", "bia"], ["p3", "ana"]]) {
     await db.insert(project).values({ id, name: id, ownerId, ydoc: createProjectDoc("blank", id) });
     await db.insert(projectMember).values({ projectId: id, userId: ownerId, role: "owner" });
@@ -72,9 +75,21 @@ test("só participantes entram, leitores não enviam arquivos, e o token não va
   assert.equal((await call("bia", "/projects/p1/versions")).status, 403);
   assert.equal((await call("caio", "/projects/p1/versions")).status, 200);
   assert.equal((await upload("caio", "p1", "a.png", Buffer.from([0]))).status, 403);
-  const token = await sign("texcollab-realtime", { sub: "ana", name: "ana" });
+  const token = await sign("texcollab-realtime", { sub: "ana", name: "ana", sid: "s-ana" });
   const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/projects/p1/versions?token=${token}`);
   assert.equal(res.status, 401);
+});
+
+test("o token para de valer quando a sessão termina", async () => {
+  await db.insert(session).values({ id: "s-velha", token: "velha", userId: "ana", expiresAt: new Date(Date.now() + 3600_000) });
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/projects/p1/versions`;
+  const Authorization = `Bearer ${await sign("texcollab-realtime", { sub: "ana", name: "ana", sid: "s-velha" })}`;
+  const status = async () => (await fetch(url, { headers: { Authorization } })).status;
+  assert.equal(await status(), 200);
+  await db.update(session).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(session.id, "s-velha"));
+  assert.equal(await status(), 401);
+  await db.delete(session).where(eq(session.id, "s-velha"));
+  assert.equal(await status(), 401);
 });
 
 test("restaurar uma versão traz de volta a imagem que foi substituída", async () => {
@@ -122,6 +137,42 @@ test("vários envios ao mesmo tempo não passam do limite de espaço", async () 
   const all = await Promise.all(Array.from({ length: 8 }, (_, i) => upload("bia", "p2", `junto${i}.png`, Buffer.alloc(100_000))));
   pg.query = query;
   assert.deepEqual(all.map((r) => r.status).sort(), [200, 200, 200, 413, 413, 413, 413, 413]);
+});
+
+test("o dono libera espaço excluindo versões antigas, sem perder o que ainda está em uso", async () => {
+  const save = async (label: string): Promise<string> => (await (await call("bia", "/projects/p2/versions", { method: "POST", body: JSON.stringify({ label }) })).json()).id;
+  const remove = async (who: string, id: string, older = false) => {
+    const res = await call(who, `/projects/p2/versions/${id}/delete`, { method: "POST", body: JSON.stringify({ older }) });
+    return { status: res.status, ...(await res.json()) };
+  };
+  // The limit is reached. Replacing files does not help while versions keep the old ones.
+  const ids: string[] = [];
+  for (const label of ["v1", "v2"]) {
+    ids.push(await save(label));
+    for (const n of ["g3", "junto0", "junto1"]) await upload("bia", "p2", `${n}.png`, Buffer.from([0, ids.length]));
+  }
+  ids.push(await save("v3"));
+  assert.equal((await upload("bia", "p2", "mais.png", Buffer.alloc(500_000))).status, 413);
+  // Everything uploaded so far is more than one hour old.
+  await db.update(asset).set({ createdAt: new Date(Date.now() - 2 * 3600_000) });
+
+  await db.insert(projectMember).values({ projectId: "p2", userId: "caio", role: "editor" });
+  assert.equal((await remove("caio", ids[0])).status, 403);
+  assert.equal((await remove("bia", "nao-existe")).status, 404);
+  const one = await remove("bia", ids[1]);
+  assert.deepEqual([one.status, one.deleted], [200, 1]);
+  assert.ok(one.freed < 100, "v1 ainda guarda os arquivos grandes");
+  const rest = await remove("bia", ids[0], true);
+  assert.ok(rest.freed >= 700_000, `liberou ${rest.freed}`);
+  assert.deepEqual((await db.select().from(projectVersion).where(eq(projectVersion.projectId, "p2"))).map((v) => v.id), [ids[2]]);
+
+  assert.equal((await upload("bia", "p2", "mais.png", Buffer.alloc(500_000))).status, 200);
+  const zip = await JSZip.loadAsync(await (await call("bia", "/projects/p2/download.zip")).arrayBuffer());
+  for (const n of ["g3.png", "junto0.png", "mais.png", "segredo.png"]) assert.ok(zip.file(n), n);
+  // With no version left, saving again must not answer with one that was deleted.
+  await remove("bia", ids[2]);
+  const again = await save("");
+  assert.ok((await db.select().from(projectVersion).where(eq(projectVersion.id, again))).length);
 });
 
 test("reenviar um .tex mantém os comentários presos ao trecho", async () => {

@@ -186,7 +186,8 @@ antigas recebem o link no próximo login). Sem os dois, qualquer pessoa pode cri
 
 No seu computador, sem `RESEND_API_KEY`, o e-mail não é enviado: o link aparece no terminal em que o site está rodando.
 
-O link de redefinição de senha vale por 1 hora e só pode ser usado uma vez. Ao trocar a senha, a pessoa sai de todos os outros dispositivos.
+O link de redefinição de senha vale por 1 hora e só pode ser usado uma vez. Ao trocar a senha, a pessoa sai de todos os outros dispositivos;
+um editor que esteja aberto neles é desconectado em até um minuto.
 Quem só usava Google ou GitHub também pode usar esse caminho para criar uma senha.
 
 ### Alternativa: tudo numa VPS só
@@ -253,7 +254,8 @@ projeto é excluído ou passa uma semana sem compilar. No LuaLaTeX, documentos t
 ## Limitações conhecidas e próximos passos
 
 - O histórico guarda arquivos, texto e configurações; chat e comentários não entram nas versões (e não são
-  afetados ao restaurar). Arquivos enviados (imagens, PDFs) ficam guardados enquanto alguma versão os usar.
+  afetados ao restaurar). Arquivos enviados (imagens, PDFs) ficam guardados enquanto alguma versão os usar;
+  para liberar espaço, o dono do projeto pode excluir versões antigas no histórico.
 - Assistente de IA (como no Prism): ficou de fora por enquanto.
 
 Para trocar o nome do app, edite `APP_NAME` em `apps/web/src/lib/config.ts`. A imagem de prévia dos links

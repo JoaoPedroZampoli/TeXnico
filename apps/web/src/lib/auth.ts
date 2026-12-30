@@ -3,10 +3,11 @@ import { betterAuth } from "better-auth";
 import { APIError } from "better-auth/api";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { nextCookies } from "better-auth/next-js";
-import { account, getDb, rateLimit, session, user, verification } from "@texcollab/db";
+import { account, eq, getDb, rateLimit, session, user, verification } from "@texcollab/db";
 import { sharedProjectsOwnedBy } from "./account";
 import { APP_NAME } from "./config";
 import { actionEmail, emailReachesEveryone, sendEmail } from "./email";
+import { safeNext } from "./safe-next";
 
 export const socialProviders = {
   github: !!(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET),
@@ -31,6 +32,30 @@ export const auth = betterAuth({
     resetPasswordTokenExpiresIn: 60 * 60,
     // Signs out every other device once the password is changed.
     revokeSessionsOnPasswordReset: true,
+    // The page answers the same whether the address has an account or not, so the e-mail is what tells them.
+    onExistingUserSignUp: async ({ user }, request) => {
+      const body = await request?.json().catch(() => null);
+      const url = new URL("/login", process.env.BETTER_AUTH_URL ?? request?.url);
+      url.searchParams.set("next", safeNext(body?.callbackURL));
+      await sendEmail({
+        to: user.email,
+        subject: `Você já tem uma conta no ${APP_NAME}`,
+        ...actionEmail({
+          greeting: `Olá, ${user.name}!`,
+          lines: [
+            "Alguém tentou criar uma conta com este e-mail, mas ela já existe. A senha continua sendo a do primeiro cadastro.",
+            "Se foi você, é só entrar. Não lembra a senha? Use “Esqueceu a senha?” na mesma página.",
+          ],
+          action: "Entrar",
+          url: url.toString(),
+          footer: "Se não foi você, ignore este e-mail: nada mudou na sua conta.",
+        }),
+      });
+    },
+    // Using the link sent to the address proves that it belongs to the person, as the confirmation link does.
+    onPasswordReset: async ({ user: { id } }) => {
+      await getDb().update(user).set({ emailVerified: true }).where(eq(user.id, id));
+    },
     sendResetPassword: async ({ user, url }) => {
       await sendEmail({
         to: user.email,

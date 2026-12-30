@@ -18,6 +18,8 @@ export * from "./comments";
 
 /** Reason the realtime server gives when it refuses or closes a connection because the person has no access. */
 export const ACCESS_REVOKED = "access-revoked";
+/** Same, when the login behind the connection ended: signed out, password changed or expired. */
+export const SESSION_ENDED = "session-ended";
 
 export type FileKind = "folder" | "text" | "binary";
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ChevronLeft, History, RotateCcw, Save, Tag, X } from "lucide-react";
+import { ChevronLeft, History, RotateCcw, Save, Tag, Trash2, X } from "lucide-react";
 import * as Y from "yjs";
 import {
   diffHunks,
@@ -94,14 +94,19 @@ export function VersionHistory({
   projectId,
   doc,
   canEdit,
+  isOwner,
   isMobile,
+  received,
   onClose,
   onMessage,
 }: {
   projectId: string;
   doc: Y.Doc;
   canEdit: boolean;
+  isOwner: boolean;
   isMobile: boolean;
+  /** Waits for the server to receive the latest edits; false if it could not. */
+  received: () => Promise<boolean>;
   onClose: () => void;
   onMessage: (text: string, error?: boolean) => void;
 }) {
@@ -113,6 +118,7 @@ export function VersionHistory({
   const [fileId, setFileId] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmRestore, setConfirmRestore] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [naming, setNaming] = useState<string | null>(null);
   /** Name typed for "Salvar versão agora" (null = form closed). */
   const [newLabel, setNewLabel] = useState<string | null>(null);
@@ -181,13 +187,20 @@ export function VersionHistory({
 
   useEffect(() => {
     setConfirmRestore(false);
+    setConfirmDelete(false);
     setNaming(null);
   }, [selectedId]);
+
+  /** The server saves and restores its own copy, so what was typed here must have arrived there first. */
+  async function requireReceived() {
+    if (!(await received())) throw new Error("Suas últimas alterações ainda não chegaram ao servidor. Espere a conexão voltar e tente de novo.");
+  }
 
   async function saveNow() {
     const label = (newLabel ?? "").trim();
     setBusy("save");
     try {
+      await requireReceived();
       await api.json(`/projects/${projectId}/versions`, { label: label || null });
       const list = await load();
       if (list?.[0]) setSelectedId(list[0].id);
@@ -218,6 +231,7 @@ export function VersionHistory({
     if (!selected) return;
     setBusy(restoreFileId ? `file:${restoreFileId}` : "project");
     try {
+      await requireReceived();
       await api.json(`/projects/${projectId}/versions/${selected.id}/restore`, restoreFileId ? { fileId: restoreFileId } : {});
       await load();
       setConfirmRestore(false);
@@ -230,6 +244,24 @@ export function VersionHistory({
     } catch (e) {
       onMessage((e as Error).message, true);
     } finally {
+      setBusy(null);
+    }
+  }
+
+  async function remove(older: boolean) {
+    if (!selected) return;
+    setBusy("delete");
+    try {
+      const { deleted, freed } = await api.json<{ deleted: number; freed: number }>(`/projects/${projectId}/versions/${selected.id}/delete`, { older });
+      const list = await load();
+      // The version that took its place in the list, or the one above when it was the last.
+      if (list) setSelectedId(isMobile ? null : (list[Math.min(index, list.length - 1)]?.id ?? null));
+      const mb = (freed / 1024 / 1024).toLocaleString("pt-BR", { maximumFractionDigits: 1 });
+      onMessage((deleted > 1 ? `${deleted} versões excluídas.` : "Versão excluída.") + (freed >= 100_000 ? ` ${mb} MB liberados.` : ""));
+    } catch (e) {
+      onMessage((e as Error).message, true);
+    } finally {
+      setConfirmDelete(false);
       setBusy(null);
     }
   }
@@ -354,6 +386,27 @@ export function VersionHistory({
             ) : (
               <Button size="sm" onClick={() => setConfirmRestore(true)}>
                 <RotateCcw size={13} /> Restaurar projeto
+              </Button>
+            ))}
+          {isOwner &&
+            (confirmDelete ? (
+              <span className="flex flex-wrap items-center gap-1.5 rounded-lg bg-red-50 px-2 py-1 text-xs text-red-800">
+                Não dá para desfazer.
+                <Button size="sm" onClick={() => remove(false)} disabled={busy === "delete"}>
+                  Excluir só esta
+                </Button>
+                {previous && (
+                  <Button size="sm" onClick={() => remove(true)} disabled={busy === "delete"}>
+                    Excluir esta e as anteriores
+                  </Button>
+                )}
+                <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(false)}>
+                  Cancelar
+                </Button>
+              </span>
+            ) : (
+              <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(true)} title="Libera o espaço dos arquivos que só esta versão guarda">
+                <Trash2 size={13} /> Excluir
               </Button>
             ))}
         </div>

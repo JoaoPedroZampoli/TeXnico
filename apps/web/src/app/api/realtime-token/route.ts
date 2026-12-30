@@ -12,7 +12,8 @@ export async function GET() {
   const secret = process.env.REALTIME_SECRET;
   if (!secret) return Response.json({ error: "REALTIME_SECRET não configurado" }, { status: 500 });
   const expiresAt = Math.floor(Date.now() / 1000) + TTL_SECONDS;
-  const token = await new SignJWT({ name: session.user.name })
+  // `sid` lets the server refuse the token as soon as this login ends.
+  const token = await new SignJWT({ name: session.user.name, sid: session.session.id })
     .setProtectedHeader({ alg: "HS256" })
     .setSubject(session.user.id)
     .setAudience("texcollab-realtime")
