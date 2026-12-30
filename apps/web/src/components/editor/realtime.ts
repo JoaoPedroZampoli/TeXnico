@@ -22,6 +22,11 @@ export function getRealtimeToken(): Promise<string> {
   return inflight;
 }
 
+/** Makes the next getRealtimeToken() fetch a new token. */
+export function forgetRealtimeToken() {
+  cached = null;
+}
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message);

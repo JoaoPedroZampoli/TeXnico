@@ -16,6 +16,9 @@ export * from "./comments";
  * Binary files (images, PDFs…) live in the database; the tree only references them by assetId.
  */
 
+/** Reason the realtime server gives when it refuses or closes a connection because the person has no access. */
+export const ACCESS_REVOKED = "access-revoked";
+
 export type FileKind = "folder" | "text" | "binary";
 
 export interface FileEntry {

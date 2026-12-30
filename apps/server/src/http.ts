@@ -15,6 +15,7 @@ import {
   getFiles,
   isTextFileName,
   newId,
+  setTextMinimal,
   validateFileName,
   type FileEntry,
 } from "@texcollab/shared";
@@ -24,7 +25,7 @@ import { HttpError, requireRole, verifyInternalToken, verifyToken, type TokenUse
 import type { Role } from "./db";
 import { vault } from "./vault";
 import { listVersions, loadVersion, saveVersion, setVersionLabel } from "./versions";
-import { rateLimiter } from "./limits";
+import { createKeyedLock, rateLimiter } from "./limits";
 import { compileProject, getBuild, removeWorkspaceIfDeleted, snapshotProject, synctexForward, synctexInverse } from "./compile";
 import { env } from "./env";
 
@@ -37,15 +38,31 @@ const mimeFor = (name: string) => MIME[name.split(".").pop()?.toLowerCase() ?? "
 
 type Authed = Request & { user: TokenUser; role: Role };
 
-/** Bytes uploaded to all projects of this project's owner, including files kept only by old versions. */
-async function storageUsed(projectId: string): Promise<number> {
-  const owner = getDb().select({ id: project.ownerId }).from(project).where(eq(project.id, projectId));
+/** Bytes uploaded to all projects of this person, including files kept only by old versions. */
+async function storageUsed(ownerId: string): Promise<number> {
   const [row] = await getDb()
     .select({ total: sql<string>`coalesce(sum(${asset.size}), 0)` })
     .from(asset)
     .innerJoin(project, eq(project.id, asset.projectId))
-    .where(inArray(project.ownerId, owner));
+    .where(eq(project.ownerId, ownerId));
   return Number(row.total);
+}
+
+/** Uploads to projects of the same owner are measured and stored one at a time, so together they cannot pass the limit. */
+const withOwnerLock = createKeyedLock();
+
+/** Stores an uploaded file, encrypted, if it fits in the owner's limit. Returns its id. */
+async function storeAsset(projectId: string, name: string, body: Buffer): Promise<string> {
+  const [row] = await getDb().select({ ownerId: project.ownerId }).from(project).where(eq(project.id, projectId));
+  if (!row) throw new HttpError(404, "Projeto não encontrado");
+  return withOwnerLock(row.ownerId, async () => {
+    if ((await storageUsed(row.ownerId)) + body.length > env.maxStorageBytes) {
+      throw new HttpError(413, `O dono do projeto atingiu o limite de ${env.maxStorageBytes / 1024 / 1024} MB em arquivos enviados.`);
+    }
+    const id = newAssetId();
+    await getDb().insert(asset).values({ id, projectId, data: vault.seal("asset", id, body), mime: mimeFor(name), size: body.length });
+    return id;
+  });
 }
 
 export function createApp(hocuspocus: Hocuspocus) {
@@ -253,14 +270,7 @@ export function createApp(hocuspocus: Hocuspocus) {
       const body: Buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       const isText = isTextFileName(name) && !body.subarray(0, 8000).includes(0);
 
-      let assetId: string | undefined;
-      if (!isText) {
-        if ((await storageUsed(projectId)) + body.length > env.maxStorageBytes) {
-          throw new HttpError(413, `O dono do projeto atingiu o limite de ${env.maxStorageBytes / 1024 / 1024} MB em arquivos enviados.`);
-        }
-        assetId = newAssetId();
-        await getDb().insert(asset).values({ id: assetId, projectId, data: vault.seal("asset", assetId, body), mime: mimeFor(name), size: body.length });
-      }
+      const assetId = isText ? undefined : await storeAsset(projectId, name, body);
 
       const conn = await hocuspocus.openDirectConnection(projectId, { userId: (req as Authed).user.userId, system: true });
       let fileId = "";
@@ -270,13 +280,13 @@ export function createApp(hocuspocus: Hocuspocus) {
           const existing = findChild(doc, parentId, name);
           if (existing?.kind === "folder") throw new HttpError(409, "Já existe uma pasta com esse nome");
           if (isText) {
-            const textContent = body.toString("utf8");
+            // Windows line breaks would count as a change in every line, and the editor only uses "\n".
+            const textContent = body.toString("utf8").replace(/\r\n?/g, "\n");
             if (existing?.kind === "text") {
               const t = getContents(doc).get(existing.id);
-              if (t) {
-                t.delete(0, t.length);
-                t.insert(0, textContent);
-              } else {
+              // Only what differs, so comments and other people's cursors stay in place.
+              if (t) setTextMinimal(t, textContent);
+              else {
                 const nt = new Y.Text();
                 nt.insert(0, textContent);
                 getContents(doc).set(existing.id, nt);

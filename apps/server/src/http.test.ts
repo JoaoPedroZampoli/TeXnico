@@ -10,7 +10,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { Database } from "@hocuspocus/extension-database";
 import { Hocuspocus } from "@hocuspocus/server";
 import { asset, eq, project, projectMember, schema, user, type DB } from "@texcollab/db";
-import { createProjectDoc, getFiles } from "@texcollab/shared";
+import { createAnchor, createProjectDoc, findChild, getContents, getFiles, resolveAnchor } from "@texcollab/shared";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
 import { SignJWT } from "jose";
@@ -28,9 +28,11 @@ const db = drizzle(pg, { schema }) as unknown as DB;
 const { createApp } = await import("./http");
 const { loadProjectState, storeProjectState } = await import("./vault");
 const { sweepWorkspaces } = await import("./compile");
+const { unloadHooks } = await import("./unload");
 
 const hocuspocus = new Hocuspocus({
   quiet: true,
+  ...unloadHooks,
   extensions: [
     new Database({
       fetch: async ({ documentName }) => (await loadProjectState(documentName)).state,
@@ -107,6 +109,48 @@ test("limite de espaço por dono, somando todos os projetos dele", async () => {
   assert.equal((await upload("ana", "p1", "g1.png", big)).status, 200);
   assert.equal((await upload("ana", "p3", "g2.png", big)).status, 413);
   assert.equal((await upload("bia", "p2", "g3.png", big)).status, 200);
+});
+
+test("vários envios ao mesmo tempo não passam do limite de espaço", async () => {
+  // Bia has used about 700 kB of 1 MB, so 3 more files of 100 kB fit.
+  // Slow writes, as in a real database: without a lock, every upload would read the total before any is stored.
+  const query = pg.query;
+  pg.query = async function (this: PGlite, ...args: Parameters<typeof query>) {
+    if (args[0].startsWith('insert into "asset"')) await new Promise((r) => setTimeout(r, 100));
+    return query.apply(this, args);
+  } as typeof query;
+  const all = await Promise.all(Array.from({ length: 8 }, (_, i) => upload("bia", "p2", `junto${i}.png`, Buffer.alloc(100_000))));
+  pg.query = query;
+  assert.deepEqual(all.map((r) => r.status).sort(), [200, 200, 200, 413, 413, 413, 413, 413]);
+});
+
+test("reenviar um .tex mantém os comentários presos ao trecho", async () => {
+  const send = (text: string) => upload("bia", "p2", "texto.tex", Buffer.from(text));
+  assert.equal((await send("um\ndois\ntrês\n")).status, 200);
+  const conn = await hocuspocus.openDirectConnection("p2", {});
+  try {
+    const doc = conn.document!;
+    const fileId = findChild(doc, null, "texto.tex")!.id;
+    const text = getContents(doc).get(fileId)!;
+    const anchor = { fileId, ...createAnchor(text, 3, 7) };
+    // The same file saved on Windows, with a new first line and another line changed.
+    assert.equal((await send("zero\r\num\r\ndois\r\ntrês!\r\n")).status, 200);
+    assert.equal(text.toString(), "zero\num\ndois\ntrês!\n");
+    const at = resolveAnchor(doc, anchor)!;
+    assert.equal(text.toString().slice(at.from, at.to), "dois");
+  } finally {
+    await conn.disconnect();
+  }
+});
+
+test("reabrir um projeto logo depois de fechar não cria duas cópias dele na memória", async () => {
+  for (let i = 0; i < 30; i++) {
+    await (await hocuspocus.openDirectConnection("p2", {})).disconnect();
+    const conn = await hocuspocus.openDirectConnection("p2", {});
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(hocuspocus.documents.get("p2"), conn.document, `tentativa ${i}`);
+    await conn.disconnect();
+  }
 });
 
 test("a cópia em disco some quando o projeto é excluído", async () => {

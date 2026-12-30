@@ -5,12 +5,12 @@ import { runMigrations } from "@texcollab/db/migrate";
 import { getFiles } from "@texcollab/shared";
 import * as Y from "yjs";
 import { and, asset, eq, getDb, lt, notInArray, type Role } from "./db";
-import { getRole, verifyToken } from "./auth";
-import { startAccessSweep } from "./access";
+import { accessHooks, startAccessSweep } from "./access";
 import { sweepWorkspaces } from "./compile";
 import { env } from "./env";
 import { createApp } from "./http";
 import { authenticatePresence } from "./presence";
+import { unloadHooks } from "./unload";
 import { loadProjectState, prepareVault, storeProjectState } from "./vault";
 import { reportVersionError, saveVersion, trackAuthors, versionAssetIds } from "./versions";
 
@@ -52,13 +52,8 @@ const server = new Server<Ctx>({
   maxDebounce: 10000,
   websocketOptions: { maxPayload: 20 * 1024 * 1024 },
 
-  async onAuthenticate({ token, documentName, connectionConfig }) {
-    const user = await verifyToken(token);
-    const role = await getRole(documentName, user.userId);
-    if (!role) throw new Error("forbidden");
-    connectionConfig.readOnly = role === "viewer";
-    return { userId: user.userId, name: user.name, role };
-  },
+  ...accessHooks,
+  ...unloadHooks,
 
   async beforeHandleAwareness({ states, context }) {
     if (context) authenticatePresence(states, context);

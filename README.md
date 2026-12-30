@@ -195,6 +195,19 @@ Na mesma VM da Oracle dá para rodar também o site e o banco com `docker compos
 `docker-compose.yml` na raiz), dispensando a Vercel e o Neon. Defina `PUBLIC_WEB_URL` e `PUBLIC_REALTIME_URL` no
 `.env` e coloque um proxy HTTPS (Caddy, por exemplo) na frente das portas 3000 e 4000.
 
+### Atualizando um site que já está no ar
+
+Aplique as migrações do banco **antes** de a versão nova do site entrar no ar. A Vercel publica sozinha a cada mudança na
+`main`, e o servidor de compilação só cria as tabelas novas quando é atualizado; nesse intervalo, o login pode parar.
+
+1. No seu computador, na branch com a versão nova e antes do merge, aponte para o banco de produção e rode a migração:
+   ```bash
+   DATABASE_URL='<string do Neon>' npm run db:migrate
+   ```
+   No PowerShell: `$env:DATABASE_URL='<string do Neon>'; npm run db:migrate; Remove-Item Env:DATABASE_URL`
+2. Faça o merge na `main`; a Vercel publica o site.
+3. Na VM, atualize o servidor: `git pull && sudo docker compose -f docker-compose.server.yml up -d --build` (na pasta `deploy`).
+
 ---
 
 ## Configuração do servidor de compilação

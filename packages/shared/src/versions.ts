@@ -42,6 +42,9 @@ export function snapshotPath(s: VersionSnapshot, id: string): string | null {
   return filePath(new Map(s.files.map((f) => [f.id, f])), id);
 }
 
+const isHighSurrogate = (c: number) => c >= 0xd800 && c <= 0xdbff;
+const isLowSurrogate = (c: number) => c >= 0xdc00 && c <= 0xdfff;
+
 /** Replaces `cur` (at `pos` in `text`) by `next`, keeping their common prefix and suffix untouched. */
 function replaceSpan(text: Y.Text, pos: number, cur: string, next: string) {
   let start = 0;
@@ -52,6 +55,12 @@ function replaceSpan(text: Y.Text, pos: number, cur: string, next: string) {
   while (endCur > start && endNext > start && cur.charCodeAt(endCur - 1) === next.charCodeAt(endNext - 1)) {
     endCur--;
     endNext--;
+  }
+  // Never cut a surrogate pair (emoji, 𝐀…) in half: Yjs would replace each half with U+FFFD.
+  if (start > 0 && isHighSurrogate(cur.charCodeAt(start - 1))) start--;
+  if (endCur < cur.length && isLowSurrogate(cur.charCodeAt(endCur))) {
+    endCur++;
+    endNext++;
   }
   if (endCur > start) text.delete(pos + start, endCur - start);
   if (endNext > start) text.insert(pos + start, next.slice(start, endNext));

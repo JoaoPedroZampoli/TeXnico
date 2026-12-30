@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import * as Y from "yjs";
-import { HocuspocusProvider } from "@hocuspocus/provider";
+import type { HocuspocusProvider } from "@hocuspocus/provider";
 import {
   colorForUser,
   getChat,
@@ -18,9 +18,10 @@ import {
   type ResolvedFile,
 } from "@texcollab/shared";
 import { REALTIME_WS_URL } from "@/lib/config";
-import { getRealtimeToken } from "./realtime";
+import { connectProject, type ConnectionStatus, type Role } from "./connection";
+import { forgetRealtimeToken, getRealtimeToken } from "./realtime";
 
-export type ConnectionStatus = "connecting" | "connected" | "disconnected" | "denied";
+export type { Role };
 
 export interface Collab {
   doc: Y.Doc;
@@ -32,8 +33,6 @@ export interface Me {
   name: string;
   image: string | null;
 }
-
-export type Role = "owner" | "editor" | "viewer";
 
 /**
  * Connects to the project's collaborative document. `role` starts with the value the page loaded with and
@@ -51,37 +50,20 @@ export function useCollab(projectId: string, me: Me, initialRole: Role) {
 
   useEffect(() => {
     const doc = new Y.Doc();
-    let denied = false;
-    const deny = () => {
-      denied = true;
-      setStatus("denied");
-    };
-    const provider = new HocuspocusProvider({
+    const provider = connectProject({
       url: REALTIME_WS_URL,
-      name: projectId,
-      document: doc,
-      token: getRealtimeToken,
-      onStatus: ({ status }) => !denied && setStatus(status as ConnectionStatus),
-      onSynced: ({ state }) => state && setSynced(true),
-      onAuthenticationFailed: deny,
-      onStateless: ({ payload }) => {
-        let msg: { type?: string; role?: Role | null };
-        try {
-          msg = JSON.parse(payload);
-        } catch {
-          return;
-        }
-        if (msg.type !== "access") return;
-        if (msg.role) {
-          // Edits made just before a downgrade were rejected by the server but stay in the local document,
-          // and later edits would depend on them. Start over from the server's copy.
-          if (msg.role === "viewer" && roleRef.current !== "viewer") setGeneration((g) => g + 1);
-          roleRef.current = msg.role;
-          setRole(msg.role);
-        } else {
-          deny();
-          provider.disconnect();
-        }
+      projectId,
+      doc,
+      getToken: getRealtimeToken,
+      forgetToken: forgetRealtimeToken,
+      onStatus: setStatus,
+      onSynced: () => setSynced(true),
+      onRole: (next) => {
+        // Edits made just before a downgrade, or offline after it, were rejected by the server but stay in the
+        // local document, and later edits would depend on them. Start over from the server's copy.
+        if (next === "viewer" && roleRef.current !== "viewer") setGeneration((g) => g + 1);
+        roleRef.current = next;
+        setRole(next);
       },
     });
     const { color, colorLight } = colorForUser(me.id);

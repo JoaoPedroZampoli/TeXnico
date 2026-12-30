@@ -339,13 +339,15 @@ export function ProjectEditor({ projectId, projectName, role: initialRole, me }:
       if (!doc || !files.some((f) => f.id === thread.fileId)) return;
       const pos = resolveAnchor(doc, thread)?.from;
       if (pos === undefined) return;
-      if (thread.fileId === activeFileId) editorRef.current?.reveal(pos);
-      else {
+      if (thread.fileId === activeFileId) {
+        if (isMobile) setMobileView("code");
+        editorRef.current?.reveal(pos);
+      } else {
         pendingJump.current = { pos };
         openFile(thread.fileId);
       }
     },
-    [doc, files, activeFileId, openFile],
+    [doc, files, activeFileId, openFile, isMobile],
   );
 
   const openComments = threads.filter((t) => !t.resolved).length;
@@ -493,7 +495,10 @@ export function ProjectEditor({ projectId, projectName, role: initialRole, me }:
           size="icon"
           variant="ghost"
           className={cn("relative", commentsOpen && "bg-zinc-100")}
-          onClick={() => setCommentsOpen((o) => !o)}
+          onClick={() => {
+            setCommentsOpen((o) => !o);
+            if (isMobile) setChatOpen(false);
+          }}
           title="Comentários"
           aria-label="Comentários"
         >
@@ -505,7 +510,18 @@ export function ProjectEditor({ projectId, projectName, role: initialRole, me }:
           <History size={16} />
         </Button>
 
-        <Button size="icon" variant="ghost" className="relative" onClick={() => setChatOpen((o) => !o)} title="Chat" aria-label="Chat">
+        <Button
+          size="icon"
+          variant="ghost"
+          className="relative"
+          onClick={() => {
+            // On a phone each panel fills the screen, so only one is open at a time.
+            setChatOpen((o) => (isMobile && commentsOpen) || !o);
+            if (isMobile) setCommentsOpen(false);
+          }}
+          title="Chat"
+          aria-label="Chat"
+        >
           <MessageSquare size={16} />
           {unread > 0 && <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-semibold text-white">{unread}</span>}
         </Button>
@@ -855,7 +871,7 @@ export function ProjectEditor({ projectId, projectName, role: initialRole, me }:
             ] as const).map(([k, label, Icon]) => (
               <button
                 key={k}
-                onClick={() => (setMobileView(k), setChatOpen(false))}
+                onClick={() => (setMobileView(k), setChatOpen(false), setCommentsOpen(false))}
                 className={cn("flex flex-col items-center gap-0.5 py-2 text-[11px]", mobileView === k ? "text-zinc-900" : "text-zinc-500")}
               >
                 <Icon size={18} />

@@ -1,0 +1,112 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { after, before, beforeEach, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { PGlite } from "@electric-sql/pglite";
+import type { HocuspocusProvider } from "@hocuspocus/provider";
+import { Server } from "@hocuspocus/server";
+import { and, eq, project, projectMember, schema, user, type DB, type Role } from "@texcollab/db";
+import { drizzle } from "drizzle-orm/pglite";
+import { migrate } from "drizzle-orm/pglite/migrator";
+import { SignJWT } from "jose";
+import * as Y from "yjs";
+// The browser side of the same protocol.
+import { connectProject } from "../../web/src/components/editor/connection";
+
+const secret = randomBytes(32).toString("base64");
+Object.assign(process.env, { DATABASE_URL: "postgres://unused@127.0.0.1:1/unused", REALTIME_SECRET: secret, DATA_ENCRYPTION_KEY: randomBytes(32).toString("base64") });
+const pg = new PGlite();
+const db = drizzle(pg, { schema }) as unknown as DB;
+(globalThis as { __texcollabDb?: DB }).__texcollabDb = db;
+const { accessHooks, refreshAccess } = await import("./access");
+
+let failing = false;
+const server = new Server({
+  port: 0,
+  quiet: true,
+  stopOnSignals: false,
+  ...accessHooks,
+  onAuthenticate: (data) => {
+    if (failing) throw { reason: undefined }; // e.g. the database is down
+    return accessHooks.onAuthenticate(data);
+  },
+});
+const token = () =>
+  new SignJWT({ name: "Ana" }).setProtectedHeader({ alg: "HS256" }).setSubject("ana").setAudience("texcollab-realtime").setExpirationTime("5m").sign(new TextEncoder().encode(secret));
+const setRole = (role: Role) => db.update(projectMember).set({ role }).where(and(eq(projectMember.projectId, "p"), eq(projectMember.userId, "ana")));
+
+const open: HocuspocusProvider[] = [];
+function connect(getToken: () => Promise<string> = token) {
+  const seen = { status: "", synced: false, roles: [] as string[], forgotten: 0 };
+  const doc = new Y.Doc();
+  const provider = connectProject({
+    url: server.webSocketURL, projectId: "p", doc, getToken, retryMs: 20,
+    forgetToken: () => void seen.forgotten++,
+    onStatus: (s) => void (seen.status = s),
+    onSynced: () => void (seen.synced = true),
+    onRole: (r) => void seen.roles.push(r),
+  });
+  open.push(provider);
+  return { seen, doc, provider };
+}
+async function until(what: string, ok: () => boolean) {
+  for (const end = Date.now() + 5000; !ok(); await new Promise((r) => setTimeout(r, 10))) if (Date.now() > end) assert.fail(`não aconteceu: ${what}`);
+}
+
+before(async () => {
+  await migrate(drizzle(pg), { migrationsFolder: fileURLToPath(new URL("../../../packages/db/migrations", import.meta.url)) });
+  for (const id of ["ana", "bia"]) await db.insert(user).values({ id, name: id, email: `${id}@x.test` });
+  await db.insert(project).values({ id: "p", name: "p", ownerId: "bia", ydoc: Buffer.alloc(0) });
+  await server.listen();
+});
+beforeEach(async () => {
+  failing = false;
+  for (const p of open.splice(0)) p.destroy();
+  await db.insert(projectMember).values({ projectId: "p", userId: "ana", role: "editor" }).onConflictDoNothing();
+  await setRole("editor");
+});
+after(async () => {
+  for (const p of open) p.destroy();
+  await server.destroy();
+  await pg.close();
+});
+
+test("quem muda de permissão enquanto está offline fica sabendo ao voltar", async () => {
+  const { seen, provider } = connect();
+  await until("conectar", () => seen.status === "connected" && seen.roles.length === 1);
+  provider.configuration.websocketProvider.disconnect();
+  await until("desconectar", () => seen.status === "disconnected");
+  await setRole("viewer");
+  await provider.configuration.websocketProvider.connect();
+  await until("receber a nova permissão", () => seen.roles.length === 2);
+  assert.deepEqual(seen.roles, ["editor", "viewer"]);
+});
+
+test("falha passageira ao autenticar: tenta de novo e envia o que foi escrito nesse meio-tempo", async () => {
+  let calls = 0;
+  failing = true;
+  // The first token request fails (no network yet), and then the server fails too.
+  const { seen, doc } = connect(async () => (++calls === 1 ? Promise.reject(new Error("sem rede")) : token()));
+  doc.getText("t").insert(0, "offline");
+  await until("falhar algumas vezes", () => seen.forgotten >= 3);
+  assert.equal(seen.status, "connecting");
+  assert.equal(seen.synced, false);
+  failing = false;
+  await until("sincronizar", () => seen.status === "connected" && seen.synced);
+  await until("salvar o texto", () => server.hocuspocus.documents.get("p")?.getText("t").toString() === "offline");
+});
+
+test("sem acesso de verdade: avisa e não insiste", async () => {
+  const a = connect();
+  await until("conectar", () => a.seen.status === "connected");
+  await db.delete(projectMember).where(eq(projectMember.userId, "ana"));
+  await refreshAccess(server.hocuspocus, "p");
+  await until("perder o acesso com o projeto aberto", () => a.seen.status === "denied");
+
+  let calls = 0;
+  const b = connect(() => (calls++, token()));
+  await until("ser recusado ao entrar", () => b.seen.status === "denied");
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(calls, 1);
+  assert.deepEqual([a.seen.status, b.seen.status, b.seen.forgotten], ["denied", "denied", 0]);
+});

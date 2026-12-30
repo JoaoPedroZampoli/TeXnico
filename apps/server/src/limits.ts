@@ -17,6 +17,20 @@ export function rateLimiter(max: number, windowMs: number, now: () => number = D
   };
 }
 
+/** Tasks with the same key run one at a time, in order; different keys do not wait for each other. */
+export function createKeyedLock() {
+  const last = new Map<string, Promise<unknown>>();
+  return async function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const run = (last.get(key) ?? Promise.resolve()).then(fn, fn);
+    last.set(key, run);
+    try {
+      return await run;
+    } finally {
+      if (last.get(key) === run) last.delete(key);
+    }
+  };
+}
+
 /** Runs at most `max` tasks at the same time; the others wait in order. */
 export function createSlots(max: number) {
   let running = 0;

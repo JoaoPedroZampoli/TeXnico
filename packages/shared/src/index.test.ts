@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as Y from "yjs";
-import { deleteEntry, descendantIds, getFiles, listFiles, validateFileName, type FileEntry } from "./index";
+import { deleteEntry, descendantIds, getFiles, listFiles, setTextMinimal, validateFileName, type FileEntry } from "./index";
 
 test("recusa nomes que virariam comandos ou opções na compilação", () => {
   for (const name of ["`id`.tex", "$(id).tex", "$HOME.tex", "-shell-escape.tex", " -x.tex", "../a.tex", "..", "latexmkrc", 'a"b.tex']) {
@@ -32,4 +32,23 @@ test("duas pessoas movendo uma pasta para dentro da outra: nada some nem trava",
   assert.deepEqual(descendantIds(a, "B"), ["B", "C"]);
   deleteEntry(a, "B");
   assert.ok(!getFiles(a).has("C") && getFiles(a).has("A"));
+});
+
+test("trocar só o que mudou nunca parte um emoji ao meio", () => {
+  const swap = (from: string, to: string) => {
+    const text = new Y.Doc().getText();
+    text.insert(0, from);
+    setTextMinimal(text, to);
+    assert.equal(text.toString(), to, `${from} → ${to}`);
+  };
+  // Same first half (😀/😁, 𝐀/𝐁) and same second half (😀/🈀).
+  for (const [a, b] of [["oi 😁 fim", "oi 😀 fim"], ["$𝐀$", "$𝐁$"], ["x😀y", "x🈀y"], ["😀", "😀😀"], ["😀😁", "😁"], ["😁\n😀", "😀\n😁\n"]]) {
+    swap(a, b);
+    swap(b, a);
+  }
+  // Every pair of short texts made of characters that share halves.
+  const chars = ["a", "\n", "😀", "😁", "🈀"];
+  const texts = [""];
+  for (let i = 0; texts[i].length < 5 && texts.length < 156; i++) for (const c of chars) texts.push(texts[i] + c);
+  for (const a of texts) for (const b of texts) swap(a, b);
 });
