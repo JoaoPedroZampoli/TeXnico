@@ -36,7 +36,7 @@ const post = (path: string, body: unknown, ip = `10.0.0.${++visitor}`) =>
   );
 const link = (mail: { text: string }) => new URL(mail.text.match(/https:\/\/site\.test\S+/)![0]);
 /** Makes everything that was counted so far older. */
-const hoursLater = (n: number) => pg.query("update rate_limit set last_request = last_request - $1::bigint", [n * 3_600_000]);
+const hoursLater = (n: number) => pg.query("update rate_limit set last_request = last_request - $1::bigint", [Math.round(n * 3_600_000)]);
 const email = "ana@x.test";
 
 const NAME = "conta bloqueada, veja https://golpe.example";
@@ -108,6 +108,19 @@ test("quando o e-mail não sai, a página não diz que saiu", async () => {
   assert.equal(inbox.length, 1);
 });
 
+test("todo link de redefinir a senha funciona, mesmo que o pedido venha de um estranho", async () => {
+  for (const redirectTo of [undefined, "/projects"]) {
+    inbox.length = 0;
+    await hoursLater(1);
+    await post("/request-password-reset", { email, redirectTo });
+    const res = await handleAuth(new Request(link(inbox[0])));
+    const to = new URL(res.headers.get("location")!);
+    assert.equal(res.status, 302);
+    assert.equal(to.origin + to.pathname, "https://site.test/reset-password");
+    assert.equal(to.searchParams.get("token"), link(inbox[0]).pathname.split("/").pop());
+  }
+});
+
 test("ninguém usa o site para encher a caixa de outra pessoa", async () => {
   const address = "alvo@x.test";
   const signUp = () => post("/sign-up/email", { name: "Alvo", email: address, password: "senha-do-alvo" });
@@ -170,4 +183,13 @@ test("uma rede com muita gente não fica bloqueada por pedidos espalhados ao lon
     assert.equal(res.status, 200, `pedido ${i + 1}`);
     await hoursLater(0.6);
   }
+});
+
+test("sem saber o endereço de cada um, uma pessoa não bloqueia o site por uma hora", async () => {
+  const ask = () => post("/request-password-reset", { email: "ninguem@x.test" }, "203.0.113.1, 203.0.113.2");
+  const status = [];
+  for (let i = 0; i < 11; i++) status.push((await ask()).status);
+  assert.deepEqual([status[9], status[10]], [200, 429]);
+  await hoursLater(1 / 60);
+  assert.equal((await ask()).status, 200);
 });

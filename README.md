@@ -184,7 +184,7 @@ a página orienta a falar com quem administra o site (`CONTACT_EMAIL`). O envio 
 Com `RESEND_API_KEY` **e** `EMAIL_FROM` definidos, contas com senha precisam confirmar o e-mail antes de entrar (contas
 antigas recebem o link no próximo login). Sem os dois, qualquer pessoa pode criar conta com um e-mail que não é dela.
 
-Para ninguém usar o site para encher a caixa de outra pessoa nem gastar a cota do Resend, cada conta recebe no máximo 3
+Para dificultar que alguém use o site para encher a caixa de outra pessoa ou gastar a cota do Resend, cada conta recebe no máximo 3
 e-mails de cada tipo enquanto o link vale (1 hora para a senha, 24 horas para a confirmação), e cada endereço IP pode criar
 30 contas e fazer 10 pedidos de redefinição de senha por hora.
 

@@ -67,9 +67,13 @@ export const auth = betterAuth({
   rateLimit: {
     // Better Auth's own counting only starts again after a whole window without requests, which a shared network may never have.
     customStorage: {
-      consume: async (key, rule) => ({ allowed: (await countOne(key, rule)) !== null, retryAfter: null }),
+      consume: async (key, { window, max }) => {
+        // The address is not known (e.g. two proxies in a row): everybody shares this count, so it starts again every minute.
+        if (key.startsWith("no-trusted-ip|")) window = Math.min(window, 60);
+        return { allowed: (await countOne(key, { window, max })) !== null, retryAfter: null };
+      },
     },
-    // Per IP address. These send e-mail, and the default (3 every 10 s or 1 min) would let one visitor use up the
+    // Per IP address. These send e-mail, and with the default (3 every 10 s or 1 min) one visitor could use up the
     // month's e-mails in hours. A whole class may sign up at once from the same address.
     customRules: {
       "/sign-up/email": { window: HOUR, max: 30 },
@@ -110,7 +114,11 @@ export const auth = betterAuth({
     onPasswordReset: async ({ user: { id } }) => {
       await getDb().update(user).set({ emailVerified: true }).where(eq(user.id, id));
     },
-    sendResetPassword: async ({ user, url }) => {
+    sendResetPassword: async ({ user, url: requested }) => {
+      // Whoever asks chooses where the link leads. Always to the right page: a stranger could use up the e-mails of an
+      // account with links that do not work.
+      const url = new URL(requested);
+      url.searchParams.set("callbackURL", "/reset-password");
       await deliver("reset", user.id, {
         to: user.email,
         subject: `Redefinir sua senha do ${APP_NAME}`,
@@ -118,7 +126,7 @@ export const auth = betterAuth({
           greeting: greeting(user),
           lines: ["Recebemos um pedido para redefinir a senha da sua conta.", "O link vale por 1 hora e só pode ser usado uma vez."],
           action: "Escolher nova senha",
-          url,
+          url: url.toString(),
           footer: "Se não foi você, ignore este e-mail: sua senha continua a mesma.",
         }),
       });
