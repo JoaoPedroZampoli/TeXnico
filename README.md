@@ -2,6 +2,8 @@
 
 Editor de LaTeX **colaborativo em tempo real**, inspirado no Overleaf e no Prism, para escrever com os amigos.
 
+![Editor do TeXnico com o código LaTeX à esquerda, o PDF compilado à direita e os cursores de duas outras pessoas no texto](docs/screenshots/editor.png)
+
 - ✍️ **Edição simultânea** (Yjs/CRDT): cursores e seleções de cada pessoa, sem conflitos e funcionando offline
 - 📄 **Compilação real com TeX Live**: pdfLaTeX, XeLaTeX e LuaLaTeX via `latexmk`, com BibTeX/Biber, TikZ, abnTeX2, babel em português…
 - 🔍 **Erros na linha certa**: o log é analisado, os erros aparecem sublinhados no código e você clica para ir até eles
@@ -18,6 +20,23 @@ Editor de LaTeX **colaborativo em tempo real**, inspirado no Overleaf e no Prism
 - 🛡️ **Permissões ao vivo**: se o dono muda a permissão de alguém ou remove a pessoa, vale na hora, sem recarregar
 - 📦 Download do PDF e do código-fonte em `.zip`; modelos de artigo, relatório/TCC e Beamer
 - 📱 Funciona no celular (abas Arquivos / Código / PDF)
+
+## Telas
+
+**Comentários presos ao trecho do texto**
+
+![Painel de comentários aberto ao lado do código, com uma pergunta e uma resposta sobre um trecho destacado](docs/screenshots/comentarios.png)
+
+**Histórico de versões com comparação linha a linha**
+
+![Histórico comparando a versão "Primeiro rascunho" com o texto atual, com linhas adicionadas em verde e removidas em vermelho](docs/screenshots/historico.png)
+
+**Painel de projetos e editor no celular**
+
+<p>
+  <img src="docs/screenshots/projetos.png" alt="Lista de projetos próprios e compartilhados, com dono e data de modificação" width="70%">
+  <img src="docs/screenshots/celular.png" alt="Editor no celular, com as abas Arquivos, Código e PDF embaixo" width="21%">
+</p>
 
 ## Arquitetura
 
