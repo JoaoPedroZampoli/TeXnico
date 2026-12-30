@@ -180,19 +180,21 @@ export function restoreFile(doc: Y.Doc, snap: VersionSnapshot, fileId: string): 
   if (!entry || entry.kind === "folder") return false;
   doc.transact(() => {
     const files = getFiles(doc);
+    // A folder can still exist but be inside one that was deleted: nobody sees it, nor what is in it.
+    const visible = (id: string | null) => id === null || filePath(files, id) !== null;
     // Recreate ancestors that were deleted since.
     const chain: FileEntry[] = [];
-    for (let p = entry.parentId, guard = 0; p && guard < 64; guard++) {
-      if (files.has(p)) break;
+    for (let p = entry.parentId; p !== null && !visible(p); ) {
       const folder = byId.get(p);
       if (!folder) break;
-      chain.unshift(folder);
-      p = folder.parentId;
+      const above = parentOf(byId, p);
+      // Keeps the current name of a folder that still exists.
+      chain.unshift({ ...(files.get(p) ?? folder), parentId: above });
+      p = above;
     }
     let parentId: string | null = null;
     for (const folder of chain) {
-      const parentOk = folder.parentId === null || files.has(folder.parentId);
-      const fParent: string | null = parentOk ? folder.parentId : parentId;
+      const fParent: string | null = visible(folder.parentId) ? folder.parentId : parentId;
       const clash = findChild(doc, fParent, folder.name);
       if (clash?.kind === "folder") parentId = clash.id;
       else {
@@ -200,7 +202,7 @@ export function restoreFile(doc: Y.Doc, snap: VersionSnapshot, fileId: string): 
         parentId = folder.id;
       }
     }
-    const finalParent = entry.parentId === null || files.has(entry.parentId) ? entry.parentId : parentId;
+    const finalParent = visible(entry.parentId) ? entry.parentId : parentId;
     const cur = files.get(fileId);
     const next: FileEntry = { ...entry, parentId: finalParent, name: freeName(doc, finalParent, fileId, entry.name, false) };
     if (!cur || !sameEntry(cur, next)) files.set(fileId, next);

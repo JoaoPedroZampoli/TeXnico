@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as Y from "yjs";
 import {
-  applyCommentOp, createAnchor, createTextFile, deleteEntry, getContents, getFiles, listFiles, readThreads, resolveAnchor, restoreFile,
-  restoreProject, validateFileName, type VersionSnapshot,
+  applyCommentOp, createAnchor, createFolder, createTextFile, deleteEntry, getContents, getFiles, listFiles, readThreads, resolveAnchor, restoreFile,
+  restoreProject, updateEntry, validateFileName, type VersionSnapshot,
 } from "./index";
 
 const snapshot = (doc: Y.Doc): VersionSnapshot => ({
@@ -40,6 +40,27 @@ test("restaurar arquivos de mesmo nome nunca deixa dois com o mesmo caminho", ()
   assert.equal(new Set(names.map((n) => n.toLowerCase())).size, 10, names.join());
   for (const n of ["intro (restaurado).tex", "intro (restaurado 2).tex", "intro (restaurado 3).tex", "LEIA (restaurado 2)"]) assert.ok(names.includes(n), n);
   for (const n of names) assert.equal(validateFileName(n), null, n);
+});
+
+test("o arquivo restaurado sempre aparece, mesmo se a pasta dele ficou dentro de uma que foi excluída", () => {
+  const doc = new Y.Doc();
+  const outer = createFolder(doc, null, "partes");
+  const inner = createFolder(doc, outer.id, "caps");
+  const { id } = createTextFile(doc, inner.id, "um.tex", "texto");
+  const snap = snapshot(doc);
+  // One person deletes the outer folder while another renames the inner one, which survives.
+  const other = new Y.Doc();
+  Y.applyUpdate(other, Y.encodeStateAsUpdate(doc));
+  deleteEntry(doc, outer.id);
+  updateEntry(other, inner.id, { name: "capítulos" });
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(other));
+  // Yjs decides which of the two wins; make sure that the test has the case it is about.
+  if (!getFiles(doc).has(inner.id)) getFiles(doc).set(inner.id, { ...inner, name: "capítulos" });
+  assert.deepEqual(listFiles(doc), []);
+
+  assert.ok(restoreFile(doc, snap, id));
+  assert.deepEqual(listFiles(doc).map((f) => f.path), ["partes", "partes/capítulos", "partes/capítulos/um.tex"]);
+  assert.equal(getContents(doc).get(id)!.toString(), "texto");
 });
 
 test("restaurar um arquivo devolve os comentários ao trecho deles", () => {

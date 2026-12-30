@@ -29,6 +29,13 @@ services:
       DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:?defina DATA_ENCRYPTION_KEY no .env}
       DATA_ENCRYPTION_KEY_PREVIOUS: ${DATA_ENCRYPTION_KEY_PREVIOUS:-}
       WEB_ORIGIN: ${PUBLIC_WEB_URL:-http://localhost:3000}
+      # Same defaults as apps/server/src/env.ts.
+      COMPILE_TIMEOUT_SECONDS: ${COMPILE_TIMEOUT_SECONDS:-90}
+      MAX_CONCURRENT_COMPILES: ${MAX_CONCURRENT_COMPILES:-2}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-15}
+      MAX_STORAGE_MB: ${MAX_STORAGE_MB:-500}
+      VERSION_INTERVAL_MINUTES: ${VERSION_INTERVAL_MINUTES:-10}
+      MAX_AUTO_VERSIONS: ${MAX_AUTO_VERSIONS:-200}
     # Compilations run documents written by other people: cap what they can use, and never gain privileges.
     mem_limit: ${SERVER_MEMORY:-3g}
     pids_limit: 512

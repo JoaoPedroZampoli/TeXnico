@@ -26,11 +26,11 @@ const { handleAuth } = await import("./auth");
 
 let visitor = 0;
 /** Each request comes from another address, so the rate limit stays out of the way. */
-const post = (path: string, body: unknown) =>
+const post = (path: string, body: unknown, ip = `10.0.0.${++visitor}`) =>
   handleAuth(
     new Request(`https://site.test/api/auth${path}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Origin: "https://site.test", "X-Forwarded-For": `10.0.0.${++visitor}` },
+      headers: { "Content-Type": "application/json", Origin: "https://site.test", "X-Forwarded-For": ip },
       body: JSON.stringify(body),
     }),
   );
@@ -104,4 +104,51 @@ test("quando o e-mail não sai, a página não diz que saiu", async () => {
   inbox.length = 0;
   assert.equal((await post("/sign-in/email", { email: "caio@x.test", password: "senha-do-caio" })).status, 403);
   assert.equal(inbox.length, 1);
+});
+
+test("ninguém usa o site para encher a caixa de outra pessoa", async () => {
+  const address = "alvo@x.test";
+  const signUp = () => post("/sign-up/email", { name: "Alvo", email: address, password: "senha-do-alvo" });
+  const signIn = () => post("/sign-in/email", { email: address, password: "senha-do-alvo" });
+  const reset = () => post("/request-password-reset", { email: address, redirectTo: "/reset-password" });
+  const sentBy = async (action: () => Promise<Response>, times: number) => {
+    inbox.length = 0;
+    const answers = [];
+    for (let i = 0; i < times; i++) answers.push(await action());
+    return { sent: inbox.length, last: answers.at(-1)! };
+  };
+  // Messages refused by the provider do not count.
+  refusing = true;
+  for (let i = 0; i < 4; i++) assert.equal((await signUp()).status, 503);
+  refusing = false;
+
+  // Whether the address has an account stays a secret, so the page answers the same.
+  const again = await sentBy(signUp, 6);
+  assert.deepEqual([again.sent, again.last.status], [3, 200]);
+  const resets = await sentBy(reset, 6);
+  assert.deepEqual([resets.sent, resets.last.status], [3, 200]);
+  // Who knows the password is told that no other link was sent.
+  const confirm = await sentBy(signIn, 6);
+  assert.deepEqual([confirm.sent, confirm.last.status, (await confirm.last.json()).code], [3, 403, "EMAIL_LIMIT"]);
+  // Several at the same time do not get around it either, and other people are not affected.
+  inbox.length = 0;
+  await Promise.all(Array.from({ length: 6 }, reset));
+  assert.equal(inbox.length, 0);
+  assert.equal((await sentBy(() => post("/sign-up/email", { name: "Bia", email: "bia@x.test", password: "senha-da-bia" }), 1)).sent, 1);
+
+  // When the link expires, another one can be sent.
+  const hoursLater = (n: number) => pg.query("update rate_limit set last_request = last_request - $1", [n * 3_600_000]);
+  await hoursLater(1);
+  assert.equal((await sentBy(reset, 6)).sent, 3);
+  assert.equal((await sentBy(signIn, 1)).sent, 0);
+  await hoursLater(23);
+  assert.equal((await sentBy(signIn, 1)).sent, 1);
+});
+
+test("um mesmo visitante não cria contas sem parar", async () => {
+  const status = [];
+  for (let i = 0; i < 31; i++) {
+    status.push((await post("/sign-up/email", { name: "X", email: `muitos${i}@x.test`, password: "senha-qualquer" }, "10.9.9.9")).status);
+  }
+  assert.deepEqual([status.slice(0, 30).every((s) => s === 200), status[30]], [true, 429]);
 });
